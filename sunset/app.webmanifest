@@ -1,0 +1,25 @@
+{
+  "id": "/phone-games/sunset/",
+  "name": "Sunset Shift",
+  "short_name": "Sunset Shift",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0d0b21",
+  "theme_color": "#0d0b21",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14161f">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>Install Sunset Shift</title>
+<style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-content:center;gap:20px;padding:24px;background:#14161f;color:#f2eee4;font:18px/1.45 system-ui,sans-serif}a{color:inherit}body{text-align:center;justify-items:center}img{width:144px;border-radius:50%}h1{margin:0;font-size:28px}p{margin:0;max-width:24em}button{font:600 20px system-ui,sans-serif;padding:16px 36px;border:0;border-radius:14px;background:#f1c988;color:#1b1710}[hidden]{display:none}</style>
+<img src="./icon.png" alt="">
+<h1>Sunset Shift</h1>
+<p>Drift down to the beach road. Held sideways.</p>
+<button id="go" hidden>Install</button>
+<p id="how">If no Install button appears, open Chrome's menu and choose “Add to Home screen”.</p>
+<p><a href="./">Play in the browser</a> &nbsp;·&nbsp; <a href="../">All games</a></p>
+<script>
+const go = document.getElementById('go'), how = document.getElementById('how')
+let ask
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ask = e; go.hidden = false; how.hidden = true })
+go.onclick = async () => { ask.prompt(); await ask.userChoice; go.hidden = true; how.hidden = false }
+addEventListener('appinstalled', () => { go.hidden = true; how.hidden = false; how.textContent = 'Installed. Look for its icon on the home screen or in the app list.' })
+</script>

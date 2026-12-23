@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101a17">
+  <meta name="description" content="An illustrated story about a lost cat, a dark lane, and three small lights.">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>A Light for Moth</title>
+</head>
+<body>
+  <main class="shell" id="game">
+    <header class="mast">
+      <div class="wordmark"><span class="mark" aria-hidden="true"></span><span>A Light for Moth</span></div>
+      <div class="settings">
+        <button id="sound" type="button" class="utility" aria-pressed="true">Sound on</button>
+        <button id="pause" type="button" class="utility" hidden>Pause</button>
+      </div>
+    </header>
+    <div id="layout" class="layout" data-mode="cover">
+      <figure id="stage" class="stage">
+        <canvas id="scene" width="1280" height="720" role="img" aria-label="A lamp-lit repair room overlooks a dark lane."></canvas>
+        <div id="markers" class="markers"></div>
+        <figcaption id="location" hidden></figcaption>
+        <div id="opening" class="opening">
+          <div class="opening-inner">
+            <p class="locale">North Lane &ensp;·&ensp; After midnight</p>
+            <h1>A Light<br>for Moth</h1>
+            <p class="leak">The lane has gone dark.<br>A cat is waiting at your window.</p>
+            <button id="begin" class="primary cover-button" type="button" disabled>Opening the workroom…</button>
+            <small>Progress saves on this device.</small>
+            <p id="load-error" role="alert" hidden></p>
+          </div>
+        </div>
+        <div id="finale" class="opening finale" hidden></div>
+      </figure>
+      <section id="story" class="story" aria-live="polite" aria-atomic="true" hidden></section>
+      <section id="station" data-chapter="0" class="station" aria-labelledby="station-title" hidden></section>
+    </div>
+    <nav id="journey" aria-label="Story progress" class="journey" hidden></nav>
+    <p id="key-help" class="key-help" hidden></p>
+    <dialog id="pause-dialog">
+      <h2>Pause</h2>
+      <p>Your place in the story is saved on this device.</p>
+      <button class="primary" id="resume" autofocus>Resume story</button>
+      <button class="utility" id="restart">Start the story again</button>
+    </dialog>
+  </main>
+  <script type="module" src="./src/game.js"></script>
+</body>
+</html>
