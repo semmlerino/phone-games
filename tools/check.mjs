@@ -7,9 +7,11 @@ const root = path.resolve(import.meta.dirname, '..'), out = path.join(root, 'out
 const LIVE = process.argv[2] // a web address to check instead of this folder
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }
 fs.mkdirSync(out, { recursive: true })
+let update = false // when true, the server hands out a newer Sunset Shift
+const newer = (f, b) => (!update || !f.includes('/sunset/') ? b : f.endsWith('index.html') ? String(b).replace('<title>', '<title>NEW ') : f.endsWith('sw.js') ? String(b).replace(/(CACHE = NAME \+ ')/, '$1new') : b)
 const server = http.createServer((q, r) => {
   let f = path.join(root, decodeURIComponent(q.url.split('?')[0]).replace(/^\/phone-games/, '')); if (f.endsWith('/')) f += 'index.html'
-  fs.readFile(f, (e, b) => { r.writeHead(e ? 404 : 200, { 'content-type': TYPES[path.extname(f)] || 'text/plain' }); r.end(b) })
+  fs.readFile(f, (e, b) => { r.writeHead(e ? 404 : 200, { 'content-type': TYPES[path.extname(f)] || 'text/plain' }); r.end(e ? '' : newer(f, b)) })
 })
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
 const url = LIVE || `http://127.0.0.1:${server.address().port}/phone-games/`
@@ -36,6 +38,18 @@ await Promise.all(['moth', 'line', 'sunset'].map(async (id) => {
     say(!errors.length && !cached.length, `${id}: opens and starts with no internet ${errors.slice(0, 3)} ${cached.slice(0, 3)}`)
   } catch (e) { say(false, `${id}: ${e.message.slice(0, 300)}`) } finally { await context.close() }
 }))
+if (!LIVE) { // a phone that has the old version meets a new one
+  const context = await browser.newContext(), page = await context.newPage(), game = url + 'sunset/'
+  await page.goto(game); await page.evaluate(() => navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller || new Promise((ok) => navigator.serviceWorker.addEventListener('controllerchange', ok))))
+  update = true
+  const seen = []
+  await page.goto(game); seen.push(await page.title())
+  const swapped = () => page.evaluate(async () => (await caches.keys()).filter((n) => n.startsWith('phone-games-sunset-')).every((n) => n.includes('-new')))
+  for (let i = 0; i < 40 && !(await swapped()); i++) await page.waitForTimeout(250)
+  await context.setOffline(true); await page.goto(game); seen.push(await page.title())
+  say(!seen[0].startsWith('NEW') && seen[1].startsWith('NEW'), `an update is fetched on one opening and shown on the next, even offline: ${seen.join(' | ')}`)
+  await context.close(); update = false
+}
 const p = await browser.newPage({ viewport: { width: 412, height: 915 } }); await p.goto(url); await p.waitForLoadState('networkidle'); await p.screenshot({ path: `${out}/index.png` })
 say((await p.locator('a img').evaluateAll((a) => a.filter((i) => i.naturalWidth === 512).length)) === 3, 'front page: three games with their icons')
 say(new Set(ids).size === 3, `each game is an app of its own ${ids}`)
