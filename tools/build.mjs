@@ -9,6 +9,7 @@ const LIST = [
   { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth/dist', page: 'index.html', color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
   { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
   { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift/dist', page: 'SunsetShift.html', color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
+  { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade-phone', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
 ]
 const once = (text, find, put) => {
   if (text.split(find).length !== 2) throw new Error(`expected exactly one ${find}`)

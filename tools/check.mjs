@@ -19,8 +19,9 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true, args:
 let bad = 0
 const ids = []
 const say = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) bad++ }
-const START = { moth: async (p) => { await p.locator('#begin').tap(); await p.waitForFunction(() => document.querySelector('#layout').dataset.mode !== 'cover') } }
-await Promise.all(['moth', 'line', 'sunset'].map(async (id) => {
+const GAMES = ['moth', 'line', 'sunset', 'neon']
+const START = { neon: async (p) => { await p.touchscreen.tap(450, 200); await p.waitForFunction(() => window.NR.state === 'run') }, moth: async (p) => { await p.locator('#begin').tap(); await p.waitForFunction(() => document.querySelector('#layout').dataset.mode !== 'cover') } }
+await Promise.all(GAMES.map(async (id) => {
   const up = id === 'moth', context = await browser.newContext({ viewport: up ? { width: 412, height: 915 } : { width: 915, height: 412 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2.625 })
   try {
     const page = await context.newPage(), errors = []
@@ -51,6 +52,6 @@ if (!LIVE) { // a phone that has the old version meets a new one
   await context.close(); update = false
 }
 const p = await browser.newPage({ viewport: { width: 412, height: 915 } }); await p.goto(url); await p.waitForLoadState('networkidle'); await p.screenshot({ path: `${out}/index.png` })
-say((await p.locator('a img').evaluateAll((a) => a.filter((i) => i.naturalWidth === 512).length)) === 3, 'front page: three games with their icons')
-say(new Set(ids).size === 3, `each game is an app of its own ${ids}`)
+say((await p.locator('a img').evaluateAll((a) => a.filter((i) => i.naturalWidth === 512).length)) === GAMES.length, 'front page: every game with its icon')
+say(new Set(ids).size === GAMES.length, `each game is an app of its own ${ids}`)
 await browser.close(); server.close(); process.exit(bad ? 1 : 0)
