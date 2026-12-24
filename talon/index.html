@@ -7,6 +7,7 @@
 <link rel="icon" href="./icon.png">
 <meta name="robots" content="noindex">
 <script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<script>if (!matchMedia('(display-mode: browser)').matches) Element.prototype.requestFullscreen = () => Promise.resolve()</script>
 <title>Steel Talon</title>
 <style>
   :root { color-scheme: dark; }
@@ -8121,8 +8122,9 @@ function pauseScreen() {
 // ---- start -------------------------------------------------------------------------------------------------------------
 
 input.onPress = () => sound.wake();
+let resting = false; // the finger came down on a menu, not to fly
 window.addEventListener("pointerdown", (e) => {
-  sound.wake(); input.device = C.TOUCH ? "touch" : "keys";
+  resting = state !== "play" || paused; sound.wake(); input.device = C.TOUCH ? "touch" : "keys";
   const r = canvas.getBoundingClientRect();
   click = { x: (view?.L || 0) + ((e.clientX - r.left) / r.width) * C.VW, y: ((e.clientY - r.top) / r.height) * C.H };
   if (state === "title") input.hits.add("ok");
@@ -8138,7 +8140,7 @@ if (thumb) {
   window.addEventListener("pointerup", (e) => {
     if (flying()) thumb.up(e.pointerId, e.timeStamp, input.hits); else thumb.lost(e.pointerId);
     sound.wake(); // a browser lets sound and the full screen begin when a finger lifts, not when it lands
-    if (e.pointerType === "touch" && !document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: "hide" })?.catch?.(() => {});
+    if (resting && e.pointerType === "touch" && !document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: "hide" })?.catch?.(() => {});
   });
   window.addEventListener("pointercancel", (e) => thumb.lost(e.pointerId));
   window.addEventListener("contextmenu", (e) => e.preventDefault());

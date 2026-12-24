@@ -39,6 +39,18 @@ await Promise.all(GAMES.map(async (id) => {
     say(!errors.length && !cached.length, `${id}: opens and starts with no internet ${errors.slice(0, 3)} ${cached.slice(0, 3)}`)
   } catch (e) { say(false, `${id}: ${e.message.slice(0, 300)}`) } finally { await context.close() }
 }))
+// Installed, the bars are gone already: asking for the full screen again would only bring up Chrome's "Drag from top and swipe…" each time. In a tab it is asked for.
+await Promise.all(['neon', 'talon'].flatMap((id) => [true, false].map(async (installed) => {
+  const context = await browser.newContext({ viewport: id === 'talon' ? { width: 412, height: 915 } : { width: 915, height: 412 }, hasTouch: true, isMobile: true }), page = await context.newPage()
+  try {
+    await page.addInitScript((app) => { // a test browser cannot be the installed app, so it says it is
+      window.asked = 0; const ask = Element.prototype.requestFullscreen; Element.prototype.requestFullscreen = function (...q) { window.asked++; return ask.apply(this, q) }
+      const media = window.matchMedia.bind(window); if (app) window.matchMedia = (q) => (q.includes('display-mode') ? { matches: q.includes('fullscreen') } : media(q))
+    }, installed)
+    await page.goto(url + id + '/'); await page.waitForTimeout(1200); await START[id](page); for (let i = 0; i < 4; i++) { await page.touchscreen.tap(200, 300); await page.waitForTimeout(120) }
+    const asked = await page.evaluate(() => window.asked); say(installed ? asked === 0 : asked === 1, `${id}: ${installed ? 'installed, never asks for the full screen' : 'in a tab, asks for it once'} (${asked})`)
+  } catch (e) { say(false, `${id}: ${e.message.slice(0, 300)}`) } finally { await context.close() }
+})))
 if (!LIVE) { // a phone that has the old version meets a new one
   const context = await browser.newContext(), page = await context.newPage(), game = url + 'sunset/'
   await page.goto(game); await page.evaluate(() => navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller || new Promise((ok) => navigator.serviceWorker.addEventListener('controllerchange', ok))))

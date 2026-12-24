@@ -17,6 +17,8 @@ const once = (text, find, put) => {
   return text.replace(find, () => put)
 }
 const files = (dir, base = dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name), base) : [path.relative(base, path.join(dir, e.name))]))
+// Installed, a game has the whole screen from the start. Asking for it again changes nothing but brings up Chrome's "Drag from top and swipe…" each time.
+const WHOLE = `<script>if (!matchMedia('(display-mode: browser)').matches) Element.prototype.requestFullscreen = () => Promise.resolve()</script>\n`
 const head = (g) => `<link rel="manifest" href="./app.webmanifest">\n<link rel="icon" href="./icon.png">\n<meta name="robots" content="noindex">\n<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>\n`
 const style = `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-content:center;gap:20px;padding:24px;background:#14161f;color:#f2eee4;font:18px/1.45 system-ui,sans-serif}a{color:inherit}`
 
@@ -24,7 +26,7 @@ for (const g of LIST) {
   const src = path.join(games, g.from), out = path.join(root, g.id)
   let html = fs.readFileSync(path.join(src, g.page), 'utf8')
   html = html.replace(/\s*<link rel="icon"[^>]*>/, '')
-  html = once(html, '<title>', head(g) + '<title>')
+  html = once(html, '<title>', head(g) + (g.display === 'fullscreen' && html.includes('requestFullscreen') ? WHOLE : '') + '<title>')
   fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out) // only now: a game that is not there keeps its last copy
   fs.writeFileSync(path.join(out, 'index.html'), html)
   // A single-file game is only its page. Moth also has pictures, a style sheet and modules.
