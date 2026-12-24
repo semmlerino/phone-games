@@ -19,10 +19,10 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true, args:
 let bad = 0
 const ids = []
 const say = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) bad++ }
-const GAMES = ['moth', 'line', 'sunset', 'neon']
-const START = { neon: async (p) => { await p.touchscreen.tap(450, 200); await p.waitForFunction(() => window.NR.state === 'run') }, moth: async (p) => { await p.locator('#begin').tap(); await p.waitForFunction(() => document.querySelector('#layout').dataset.mode !== 'cover') } }
+const GAMES = ['moth', 'line', 'sunset', 'neon', 'talon']
+const START = { talon: async (p) => { await p.touchscreen.tap(206, 330); await p.waitForFunction(() => window.talon.state === 'play') }, neon: async (p) => { await p.touchscreen.tap(450, 200); await p.waitForFunction(() => window.NR.state === 'run') }, moth: async (p) => { await p.locator('#begin').tap(); await p.waitForFunction(() => document.querySelector('#layout').dataset.mode !== 'cover') } }
 await Promise.all(GAMES.map(async (id) => {
-  const up = id === 'moth', context = await browser.newContext({ viewport: up ? { width: 412, height: 915 } : { width: 915, height: 412 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2.625 })
+  const up = id === 'moth' || id === 'talon', context = await browser.newContext({ viewport: up ? { width: 412, height: 915 } : { width: 915, height: 412 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2.625 })
   try {
     const page = await context.newPage(), errors = []
     page.on('pageerror', (e) => errors.push(e.message)); page.on('requestfailed', (r) => errors.push('failed ' + r.url()))

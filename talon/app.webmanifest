@@ -1,0 +1,25 @@
+{
+  "id": "/phone-games/talon/",
+  "name": "Steel Talon",
+  "short_name": "Steel Talon",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#0e6f80",
+  "theme_color": "#0e6f80",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
