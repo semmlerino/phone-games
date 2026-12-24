@@ -9,7 +9,7 @@ const LIST = [
   { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth/dist', page: 'index.html', color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
   { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
   { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift/dist', page: 'SunsetShift.html', color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
-  { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade-phone', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
+  { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
 ]
 const once = (text, find, put) => {
   if (text.split(find).length !== 2) throw new Error(`expected exactly one ${find}`)
@@ -21,10 +21,10 @@ const style = `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min
 
 for (const g of LIST) {
   const src = path.join(games, g.from), out = path.join(root, g.id)
-  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out)
   let html = fs.readFileSync(path.join(src, g.page), 'utf8')
   html = html.replace(/\s*<link rel="icon"[^>]*>/, '')
   html = once(html, '<title>', head(g) + '<title>')
+  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out) // only now: a game that is not there keeps its last copy
   fs.writeFileSync(path.join(out, 'index.html'), html)
   // A single-file game is only its page. Moth also has pictures, a style sheet and modules.
   if (g.id === 'moth') for (const f of files(src)) if (f !== g.page && !g.skip.test(f)) { fs.mkdirSync(path.dirname(path.join(out, f)), { recursive: true }); fs.copyFileSync(path.join(src, f), path.join(out, f)) }
