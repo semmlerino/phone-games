@@ -1,5 +1,5 @@
 // Built by tools/build.mjs. Keeps the whole game on the phone; a new version is fetched in the background and used next time.
-const NAME = 'phone-games-sunset-', CACHE = NAME + 'fd8392b908f8'
+const NAME = 'phone-games-sunset-', CACHE = NAME + '18e860118ec8'
 const FILES = ["./","./app.webmanifest","./icon.png","./index.html","./install.html"]
 addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => skipWaiting())))
 addEventListener('activate', (e) => e.waitUntil(caches.keys().then((all) => Promise.all(all.filter((k) => k.startsWith(NAME) && k !== CACHE).map((k) => caches.delete(k)))).then(() => clients.claim())))
