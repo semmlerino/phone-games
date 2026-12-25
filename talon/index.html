@@ -1920,7 +1920,9 @@ Object.assign(Sim.prototype, {
     const ty = 128 + C.DROP + (e.mood === 2 ? Math.sin(e.t * 9) * 20 : Math.sin(e.t * 1.2) * 8);
     e.y += (ty - e.y) * Math.min(1, dt * (e.mood === 2 ? 5 : 1.1));
     e.sway = (e.sway || 0) + (e.mood === 2 ? 1.6 : 0.6) * dt; e.fret = (e.fret || 0) + ((e.mood === 1 ? 8 : 0) - (e.fret || 0)) * Math.min(1, dt * 4); // faster or more nervous from where he is, never somewhere else at once
-    e.x = clamp(e.x0 + Math.sin(e.sway) * 110 + Math.sin(e.t * 3) * e.fret, 90, e.leave || e.t > 26 ? 9999 : C.W - 90);
+    const way = e.x0 + Math.sin(e.sway) * 110 + Math.sin(e.t * 3) * e.fret; // a fight aboard pushes him off it, and he comes back to it by and by
+    e.astray = e.fought ? e.x - way : (e.astray || 0) * Math.exp(-dt * 3); e.fought = false;
+    e.x = clamp(way + e.astray, 90, e.leave || e.t > 26 ? 9999 : C.W - 90);
     e.wing = Math.sin(e.t * 9) > 0 ? 1 : 0;
     if (e.leave || (e.t > 26 && e.mood < 2)) { e.x0 += 90 * dt; if (e.x > C.W + 110) { if (e.brawl > 0) this.fling(e); e.hp = 0; e.gone = true; } }
     if (e.mild) return;
@@ -2854,7 +2856,7 @@ Object.assign(Sim.prototype, {
 
   // A fight indoors: it cannot shoot, it takes damage, and in the end somebody is thrown out.
   stepBrawl(e, dt) {
-    e.brawl = Math.max(e.brawl - dt, 1e-6);
+    e.brawl = Math.max(e.brawl - dt, 1e-6); e.fought = true;
     e.mad = 0;
     e.cd = Math.max(e.cd, 0.7);
     const was = Math.floor((e.brawl + dt) * 5), now = Math.floor(e.brawl * 5);
@@ -2864,7 +2866,7 @@ Object.assign(Sim.prototype, {
       this.shoot(e.x, e.y, Math.cos(a) * 460, Math.sin(a) * 460, 3, "stray");
       this.shots[this.shots.length - 1].from = e;
       if (e.sub === "cook") for (const k of [-1, 1]) { this.shoot(e.x + k * 18, e.y - 46, k * this.range(0, 50), -420, 5, "swat"); this.shots[this.shots.length - 1].from = e; } // forwards, for once
-      if (e.kind !== "car") e.x = clamp(e.x + this.range(-9, 9), 80, C.W - 80);
+      if (e.kind !== "car") e.x = clamp(e.x + this.range(-9, 9), Math.min(80, e.x), Math.max(C.W - 80, e.x));
       this.emit("scuffle", e.x, e.y); this.hit(e, (C.BRAWL_DPS / 5) * (e.kind === "boss" ? 0.7 : 1), e.x + this.range(-20, 20), e.y + this.range(-20, 20), "brawl"); }
     if (!(e.brawl > 0)) return; // that finished it, and he is already out
     if (e.brawl > 1e-6) return;
