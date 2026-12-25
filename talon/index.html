@@ -7820,7 +7820,7 @@ const within = ([x, y, w, h], q) => q.x >= x && q.x < x + w && q.y >= y && q.y <
 const skippable = () => !sim.opened && sim.stage === "coast" && sim.first && sim.time > 1.5 && sim.time < 13;
 function pauseSign(g) { const x = view.L + C.VW / 2, y = 34; g.globalAlpha = 0.55; g.fillStyle = "#1d1420"; g.fillRect(x - 24, y - 22, 48, 44); g.fillStyle = "#fff6dc"; g.fillRect(x - 11, y - 12, 8, 24); g.fillRect(x + 3, y - 12, 8, 24); g.globalAlpha = 1; }
 function pausePhone() {
-  const g = view.g, r = sim.p.refit && REFITS[sim.p.refit], opts = ["CARRY ON", "START AGAIN", sound.muted ? "SOUND ON" : "SOUND OFF", "FROM THE TITLE"], up = Math.min(0, C.SEEN - 1070), spot = (i) => [110, 310 + up + i * 124, 420, 100]; // up: on a short phone all of it is higher
+  const g = view.g, r = sim.p.refit && REFITS[sim.p.refit], opts = ["CARRY ON", "START AGAIN", "TUTORIAL", sound.muted ? "SOUND ON" : "SOUND OFF", "FROM THE TITLE"], up = Math.min(0, C.SEEN - 1070), spot = (i) => [110, 300 + up + i * 108, 420, 90]; // up: on a short phone all of it is higher
   if (!still) { // as it was while flying, but on a whole screen
     if (state === "play") { near(true); view.draw(sim); view.hud(sim); } else garageDraw();
     still = canvasOf(C.W, C.PAGE); still.getContext("2d").drawImage(view.buf, view.L, 0, C.VW, C.H, 0, 0, C.W, C.PAGE); near(false);
@@ -7833,8 +7833,8 @@ function pausePhone() {
   if (r) { text(g, r.name, C.W / 2, 1000 + up, 3, "#ffd45e", "center"); text(g, r.use, C.W / 2, 1030 + up, 3, "#aef0ff", "center"); }
   const on = opts.findIndex((_, i) => clicked(...spot(i)));
   if (on === 0) pause(false);
-  else if (on === 2) sound.mute(!sound.muted);
-  else if (on > 0) { keepBest(); paused = false; sound.hold = false; if (on === 1) newRun(); else go("title"); }
+  else if (on === 3) sound.mute(!sound.muted);
+  else if (on > 0) { keepBest(); paused = false; sound.hold = false; if (on === 2) wanted = "a"; if (on < 3) newRun(); else go("title"); }
   input.hits.clear();
   view.present(true);
 }
