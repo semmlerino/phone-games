@@ -19,8 +19,8 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true, args:
 let bad = 0
 const ids = []
 const say = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) bad++ }
-const GAMES = ['moth', 'line', 'sunset', 'neon', 'talon']
-const START = { talon: async (p) => { await p.touchscreen.tap(206, 330); await p.waitForFunction(() => window.talon.state === 'play') }, neon: async (p) => { await p.touchscreen.tap(450, 200); await p.waitForFunction(() => window.NR.state === 'run') }, moth: async (p) => { await p.locator('#begin').tap(); await p.waitForFunction(() => document.querySelector('#layout').dataset.mode !== 'cover') } }
+const GAMES = ['moth', 'line', 'sunset', 'neon', 'talon', 'orbit']
+const START = { orbit: async (p) => { await p.touchscreen.tap(450, 200); await p.waitForFunction(() => window.__game.ui.started && !window.__game.ui.paused) }, talon: async (p) => { await p.touchscreen.tap(206, 330); await p.waitForFunction(() => window.talon.state === 'play') }, neon: async (p) => { await p.touchscreen.tap(450, 200); await p.waitForFunction(() => window.NR.state === 'run') }, moth: async (p) => { await p.locator('#begin').tap(); await p.waitForFunction(() => document.querySelector('#layout').dataset.mode !== 'cover') } }
 await Promise.all(GAMES.map(async (id) => {
   const up = id === 'moth' || id === 'talon', context = await browser.newContext({ viewport: up ? { width: 412, height: 915 } : { width: 915, height: 412 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2.625 })
   try {
@@ -40,7 +40,7 @@ await Promise.all(GAMES.map(async (id) => {
   } catch (e) { say(false, `${id}: ${e.message.slice(0, 300)}`) } finally { await context.close() }
 }))
 // Installed, the bars are gone already: asking for the full screen again would only bring up Chrome's "Drag from top and swipe…" each time. In a tab it is asked for.
-await Promise.all(['neon', 'talon'].flatMap((id) => [true, false].map(async (installed) => {
+await Promise.all(['neon', 'talon', 'orbit'].flatMap((id) => [true, false].map(async (installed) => {
   const context = await browser.newContext({ viewport: id === 'talon' ? { width: 412, height: 915 } : { width: 915, height: 412 }, hasTouch: true, isMobile: true }), page = await context.newPage()
   try {
     await page.addInitScript((app) => { // a test browser cannot be the installed app, so it says it is

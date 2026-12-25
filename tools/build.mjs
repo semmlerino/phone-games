@@ -11,6 +11,7 @@ const LIST = [
   { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift/dist', page: 'SunsetShift.html', color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
   { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
   { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon/dist', page: 'SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
+  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
 ]
 const once = (text, find, put) => {
   if (text.split(find).length !== 2) throw new Error(`expected exactly one ${find}`)

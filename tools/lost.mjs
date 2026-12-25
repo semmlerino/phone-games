@@ -16,7 +16,7 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
 let bad = 0
 const say = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) bad++ }
 const UPRIGHT = ['moth', 'talon']
-await Promise.all(['moth', 'line', 'sunset', 'neon', 'talon'].map(async (id) => {
+await Promise.all(['moth', 'line', 'sunset', 'neon', 'talon', 'orbit'].map(async (id) => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--mute-audio', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-process-crash-limit'] })
   try {
     const viewport = UPRIGHT.includes(id) ? { width: 412, height: 915 } : { width: 915, height: 412 }, context = await browser.newContext({ viewport, screen: viewport, deviceScaleFactor: 2, hasTouch: true, isMobile: true, serviceWorkers: 'block' }), page = await context.newPage(), errors = []
