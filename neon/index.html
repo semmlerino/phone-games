@@ -1775,7 +1775,7 @@ class Runner {
     this.pose = 'idle'; this.dist = 0; this.angle = 214; this.t = 0;
     this.anim = null; this.ghosts = []; this.capeT = 0; this.white = 0; this.spin = 0; this.turn = false; this.long = 1;
     this.cape = null; this.edge = []; this.tip = { d: 0, r: 56 }; this.cutting = -1;
-    this.tint = document.createElement('canvas'); this.tint.width = 96; this.tint.height = 96; this.tg = this.tint.getContext('2d');
+    this.tint = document.createElement('canvas'); this.tint.width = 96; this.tint.height = 96; this.tg = this.tint.getContext('2d', { willReadFrequently: false });
   }
 
   // Where the blade meets a bolt that comes from the angle a: he turns it into the bolt's way.
@@ -2791,7 +2791,8 @@ class View {
   constructor(canvas, art) {
     this.canvas = canvas; this.g = canvas.getContext('2d', { alpha: false });
     this.art = art; this.A = art.map;
-    this.world = document.createElement('canvas'); this.w = this.world.getContext('2d');
+    this.world = document.createElement('canvas'); this.w = this.world.getContext('2d', { willReadFrequently: false });
+    for (const c of [canvas, this.world]) c.addEventListener('contextrestored', () => { this.w.imageSmoothingEnabled = false; this.g.imageSmoothingEnabled = false; }); // a graphics chip that was reset remembers nothing
     this.cars = new Map();
     this.runner = new Runner(art); this.fx = new Fx(art); this.scene = new Scene(art); this.foe = new FoeArt(art, this.fx);
     this.cam = { x: 0, y: 0, base: 0, kx: 0, ky: 0, lead: 0 };
@@ -3007,11 +3008,11 @@ class View {
 
   // How much of the power is gone: it fails in a few flickers, and comes back with one.
   night(s) { const t = this.power ?? 9; return s.dim ? (t < 0.1 ? 0 : t < 0.18 ? 0.8 : t < 0.3 ? 0.25 : t < 0.36 ? 0.9 : t < 0.5 ? 0.5 : 1) : t < 0.1 ? 0.6 : t < 0.24 ? 0.85 : clamp(0.85 - (t - 0.24) * 1.6, 0, 1); }
-  said(ix, iy) { const c = this.over || (this.over = document.createElement('canvas')); c.width = this.world.width; c.height = this.world.height; return c.getContext('2d'); }
+  said(ix, iy) { const c = this.over || (this.over = document.createElement('canvas')); c.width = this.world.width; c.height = this.world.height; return c.getContext('2d', { willReadFrequently: false }); }
   lights(s, out, ix, iy) {
     const c = this.lamp || (this.lamp = document.createElement('canvas')), p = s.p, W = this.world.width, H = this.world.height;
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
-    const w = c.getContext('2d'), sky = Math.min(1, this.scene.light) * 0.8, d = out * (1 - sky), at = (v, lo) => Math.round(255 + (lo - 255) * d);
+    const w = c.getContext('2d', { willReadFrequently: false }), sky = Math.min(1, this.scene.light) * 0.8, d = out * (1 - sky), at = (v, lo) => Math.round(255 + (lo - 255) * d);
     w.globalCompositeOperation = 'source-over'; w.globalAlpha = 1; w.fillStyle = `rgb(${at(0, 44)},${at(0, 50)},${at(0, 98)})`; w.fillRect(0, 0, W, H);
     w.globalCompositeOperation = 'lighter';
     const spot = (x, y, r, col, a) => {
@@ -4127,6 +4128,12 @@ class Sound {
 
 // ---- main.js
 // Boot, the frame loop, and the few states around a run: title, running, paused, arrived.
+
+// Every canvas the game makes stays in ordinary memory (that is what willReadFrequently does), unless it says otherwise. A phone keeps
+// the graphics chip's memory only as long as it likes, and a picture painted once is not painted again: the trains and the city were
+// gone. Only what is painted anew in every frame asks for the chip, with { willReadFrequently: false }.
+const ofCanvas = HTMLCanvasElement.prototype, context = ofCanvas.getContext;
+ofCanvas.getContext = function (kind, how) { return context.call(this, kind, kind === '2d' && !this.isConnected ? { willReadFrequently: true, ...how } : how); };
 
 const img = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('picture did not load: ' + src.slice(0, 40))); i.src = src; });
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('neonrailblade.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('neonrailblade.' + k, JSON.stringify(v)); } catch { /* private window */ } } };
