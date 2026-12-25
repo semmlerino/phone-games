@@ -4031,8 +4031,7 @@ function textImage(str, s, color, edge) {
   const t = str.toUpperCase();
   if (s > 2) { // big enough to be worth lettering
     const lit = edge === "#1d1420";
-    c = document.createElement("canvas");
-    c.width = Math.max(1, t.length * 6 * s - s + 2 * s); c.height = 9 * s;
+    c = canvasOf(Math.max(1, t.length * 6 * s - s + 2 * s), 9 * s);
     const g = c.getContext("2d");
     for (let i = 0; i < t.length; i++) { // letter by letter, so a changing score costs nothing
       const k = t[i] + s + color + lit;
@@ -4043,9 +4042,7 @@ function textImage(str, s, color, edge) {
     textCache.set(key, c);
     return c;
   }
-  c = document.createElement("canvas");
-  c.width = Math.max(1, t.length * 6 * s - s + 2 * s);
-  c.height = 9 * s;
+  c = canvasOf(Math.max(1, t.length * 6 * s - s + 2 * s), 9 * s);
   const g = c.getContext("2d");
   const pass = (ox, oy, col) => {
     g.fillStyle = col;
@@ -4075,7 +4072,10 @@ function text(g, str, x, y, s = 2, color = "#fff6dc", align = "left", edge = "#1
 // Sprites from the atlas, plus everything drawn in code: seas, snow, clouds, puffs, flames, bullets.
 /* global ATLAS, C */
 
-const canvasOf = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+// Pictures stay in ordinary memory (that is what willReadFrequently does). A phone keeps the graphics chip's memory only as long as it
+// likes: once it took it back in the middle of a flight, and with it the sea, the jet and every other picture. Only what is painted anew
+// in every frame may live there (chip).
+const canvasOf = (w, h, chip = false) => { const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d", { willReadFrequently: !chip }); return c; };
 const SPR = {};
 const variants = new Map();
 
@@ -4574,10 +4574,11 @@ class View {
   constructor(canvas) {
     this.canvas = canvas;
     this.out = canvas.getContext("2d");
-    this.buf = canvasOf(C.W, C.PAGE);
+    this.buf = canvasOf(C.W, C.PAGE, true);
     this.g = this.buf.getContext("2d");
     this.g.imageSmoothingEnabled = false;
-    this.mid = canvasOf(C.W, C.H);
+    this.buf.addEventListener("contextrestored", () => { this.g.imageSmoothingEnabled = false; }); // back from a graphics chip that was reset, with nothing remembered
+    this.mid = canvasOf(C.W, C.H, true);
     this.sea = makeSea();
     this.snow = makeSnow();
     this.sky = makeClouds(9, ["#33407a", "#475596", "#6670ae", "#8c88bd", "#a9a3c6"], 13, "#232c5e");
