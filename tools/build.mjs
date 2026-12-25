@@ -1,18 +1,23 @@
 // Copies the finished games out of their own folders and makes each one installable: icon, manifest, offline copy.
+//   node tools/build.mjs orbit neon    these and no others: every game goes out with its own yes, and its folder may hold newer work
+//   node tools/build.mjs all
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 const root = path.resolve(import.meta.dirname, '..')
 const games = path.resolve(process.env.GAMES || path.join(root, '..'))
+// needs: words that only the version meant for the phone contains. A build without them is not copied; the published one stays.
 const LIST = [
   { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth/dist', page: 'index.html', color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
   { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
   { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift/dist', page: 'SunsetShift.html', color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
   { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
   { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon/dist', page: 'SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
-  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
+  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit-phone', page: 'TetheredOrbit.html', needs: 'CONTROLS 2: TAP', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
 ]
+const asked = process.argv.slice(2), ids = LIST.map((g) => g.id), wrong = asked.filter((a) => a !== 'all' && !ids.includes(a))
+if (!asked.length || wrong.length) { console.error(`${wrong.length ? `unknown: ${wrong.join(', ')}. ` : ''}Name the games to copy: ${ids.join(', ')}, or all`); process.exit(2) }
 const once = (text, find, put) => {
   if (text.split(find).length !== 2) throw new Error(`expected exactly one ${find}`)
   return text.replace(find, () => put)
@@ -23,9 +28,10 @@ const WHOLE = `<script>if (!matchMedia('(display-mode: browser)').matches) Eleme
 const head = (g) => `<link rel="manifest" href="./app.webmanifest">\n<link rel="icon" href="./icon.png">\n<meta name="robots" content="noindex">\n<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>\n`
 const style = `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-content:center;gap:20px;padding:24px;background:#14161f;color:#f2eee4;font:18px/1.45 system-ui,sans-serif}a{color:inherit}`
 
-for (const g of LIST) {
+for (const g of LIST.filter((q) => asked.includes('all') || asked.includes(q.id))) {
   const src = path.join(games, g.from), out = path.join(root, g.id)
   let html = fs.readFileSync(path.join(src, g.page), 'utf8')
+  if (g.needs && !html.includes(g.needs)) { console.log(`${g.id} KEPT as published: ${path.join(src, g.page)} is not the phone version (no "${g.needs}" in it)`); continue }
   html = html.replace(/\s*<link rel="icon"[^>]*>/, '')
   html = once(html, '<title>', head(g) + (g.display === 'fullscreen' && html.includes('requestFullscreen') ? WHOLE : '') + '<title>')
   fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out) // only now: a game that is not there keeps its last copy
