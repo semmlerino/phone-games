@@ -1919,7 +1919,8 @@ Object.assign(Sim.prototype, {
   do_fat(e, dt) {
     const ty = 128 + C.DROP + (e.mood === 2 ? Math.sin(e.t * 9) * 20 : Math.sin(e.t * 1.2) * 8);
     e.y += (ty - e.y) * Math.min(1, dt * (e.mood === 2 ? 5 : 1.1));
-    e.x = clamp(e.x0 + Math.sin(e.t * (e.mood === 2 ? 1.6 : 0.6)) * 110 + (e.mood === 1 ? Math.sin(e.t * 3) * 8 : 0), 90, e.leave || e.t > 26 ? 9999 : C.W - 90);
+    e.sway = (e.sway || 0) + (e.mood === 2 ? 1.6 : 0.6) * dt; e.fret = (e.fret || 0) + ((e.mood === 1 ? 8 : 0) - (e.fret || 0)) * Math.min(1, dt * 4); // faster or more nervous from where he is, never somewhere else at once
+    e.x = clamp(e.x0 + Math.sin(e.sway) * 110 + Math.sin(e.t * 3) * e.fret, 90, e.leave || e.t > 26 ? 9999 : C.W - 90);
     e.wing = Math.sin(e.t * 9) > 0 ? 1 : 0;
     if (e.leave || (e.t > 26 && e.mood < 2)) { e.x0 += 90 * dt; if (e.x > C.W + 110) { if (e.brawl > 0) this.fling(e); e.hp = 0; e.gone = true; } }
     if (e.mild) return;
