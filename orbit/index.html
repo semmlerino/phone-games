@@ -18,7 +18,7 @@ canvas{position:absolute;image-rendering:pixelated;outline:none}
 <canvas id="c" tabindex="0"></canvas>
 <div id="turn">Tap, and hold the phone sideways</div>
 <script type="module">
-const BUILD = 'c1a588f726';
+const BUILD = 'ed381dbc56';
 // ---- const.js
 // Every tunable number of the simulation. Distances in game pixels, times in seconds, speeds in pixels per second.
 const C = {
@@ -3706,7 +3706,7 @@ function thumbPrompt(v, g, h, at, press, total, alpha) { // larger, and never in
   if (kind === 'touch' && !at && !v.on) press = Math.floor(v.t * 2.4) & 1;
   v.tipK = clamp((v.tipK ?? 0) + (press ? 1 : -1) * v.dt * 7, 0, 1);
   g.globalAlpha = alpha * 0.7; g.fillStyle = '#0b0a14'; g.fillRect(x - 8, y - 18, total + 16, 36); g.globalAlpha = alpha;
-  if (kind) fingertip(g, kind, x + 14, y, v.tipK, v.t, v.way); g.globalAlpha = alpha;
+  if (kind) fingertip(g, kind, x + 14, y, v.tipK, v.t, v.tipWay); g.globalAlpha = alpha;
   text(g, thumbWords(h.words, thumbMode), x + (kind ? 38 : 0), y - 7, h.keys === 'go' && v.on && press ? '#ffe27a' : '#ffffff', 2); g.globalAlpha = 1;
 }
 const THUMB_KEYS = { hold: [['touch', 'TOUCH TO CATCH'], ['slide', 'SLIDE DOWN TO REEL IN'], ['lift', 'LIFT TO LET GO'], ['across', 'SLIDE ACROSS TO TURN']], tap: [['touch', 'TAP TO CATCH'], ['slide', 'SLIDE DOWN TO REEL IN'], ['touch', 'TAP TO LET GO'], ['across', 'SLIDE ACROSS TO TURN']] };
@@ -3729,7 +3729,7 @@ function overlay(v, g, w, dt, ui) {
     if (!ui.started && Math.floor(v.t * 1.7) % 3) { const on = w.resumed ? 'TO GO ON' : ''; if (ui.device === 'pad') row(g, on ? ['PRESS', 'pad:A', on] : ['PRESS', 'pad:A'], W / 2, H - 25, '#ffffff', 0.5); else if (ui.device === 'thumb') text(g, `TAP TO ${w.resumed ? 'GO ON' : 'START'}`, W / 2, H - 44, '#ffffff', 2, 0.5); else text(g, `PRESS ANY KEY ${on}`.trim(), W / 2, H - 34, '#ffffff', 1, 0.5); }
     g.globalAlpha = 1;
   }
-  const h = ui.started && !ui.paused ? ui.hint : null, big = ui.device === 'thumb' ? 2 : 1; v.on = w.man.on; const hx = heading(w); v.way = Math.abs(hx) < 0.3 ? 0 : -Math.sign(hx);
+  const h = ui.started && !ui.paused ? ui.hint : null, big = ui.device === 'thumb' ? 2 : 1; v.on = w.man.on; const hx = heading(w); v.tipWay = Math.abs(hx) < 0.3 ? 0 : -Math.sign(hx);
   if (big > 1 && ui.started && !ui.paused) { g.globalAlpha = 0.55; for (const [o, c] of [[1, '#0b0a14'], [0, '#dfe6f5']]) { g.fillStyle = c; for (const x of [W - 32, W - 23]) g.fillRect(x - o, 12 - o, 5 + o * 2, 16 + o * 2); } g.globalAlpha = 1; }
   if (h) v.hint = h; v.hintA = clamp(v.hintA + (h ? dt * 6 : -dt * 5), 0, 1);
   if (v.hint && v.hintA > 0) prompt(v, g, v.hint, ui.device, v.hintA);
