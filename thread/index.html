@@ -1,0 +1,1860 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>Loose Thread</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1c100d">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #1c100d; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent }
+#cloth { position: fixed; display: block; touch-action: none; outline: none }
+#pause { position: fixed; inset: 0; background: #1c100d; display: flex; justify-content: center; align-items: center }
+#pause[hidden] { display: none }
+#pause div { width: min(100%, 412px) }
+#pause button { display: block; box-sizing: border-box; width: 100%; min-height: 66px; padding: 0 34px; border: 0; border-bottom: 1px dashed #5d4030; background: none; color: #ecdcb8; font: 19px/1.25 Georgia, 'Noto Serif', serif; text-align: left; cursor: pointer; touch-action: manipulation }
+#pause button:first-child { color: #fff3d2; font-size: 23px }
+#pause button:last-child { border: 0 }
+#pause button:active { background: #3a2218 }
+</style>
+</head>
+<body>
+<canvas id="cloth"></canvas>
+<div id="pause" hidden><div>
+<button id="on">Go on</button>
+<button id="again">Begin again</button>
+<button id="opening">See the opening again</button>
+<button id="sound"></button>
+<button id="buzz"></button>
+<button id="other"></button>
+</div></div>
+<script>
+'use strict';
+(() => {
+// ---- constants.js
+// Every number that can be tuned. Points are screen points on a picture 412 wide.
+const C = {
+  W: 412, H_MIN: 800, H_MAX: 930,
+  STEP: 1 / 120,
+  // the pull
+  GRAB: 30,            // the loose end is taken from anywhere this near
+  DRAG: 16,            // less than this only shows
+  SLOW: 6.2, FAST: 2.7, RAMP: 32, // points of thumb for one stitch: at the start of a thing, later on, and after how many stitches
+  RUN: 90,             // points of thumb for a stretch behind the cloth
+  SLACK: 5,            // going back this far is only a trembling thumb
+  TAIL: 30,            // how far a loose end hangs out
+  // the cloth
+  THICK: 2.7, ROW: 2.45, LONG: 11,
+  // rules
+  HALF: 0.5, GONE: 0.25, BRIDGE: 0.75, GATE: 6, BANK: 2,
+  // times, in seconds
+  SEW: 0.85, POSE: 0.45, WON: 1.9, SLIDE: 1.25, RESEW: 0.9, SIGH: 1.0,
+  // the second version: a hedge from the thread he has just pulled
+  HEDGE: 0.7, HEDGE_LEAST: 18, HEDGE_LONG: 60, HEDGE_MOST: 3,
+}
+
+// ---- stitch.js
+// Shapes made of rows of stitches. Pure geometry.
+function rng(seed) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+// a closed outline rounded through its points
+function round(pts, n = 5) {
+  const out = [], m = pts.length
+  for (let i = 0; i < m; i++) {
+    const p0 = pts[(i + m - 1) % m], p1 = pts[i], p2 = pts[(i + 1) % m], p3 = pts[(i + 2) % m]
+    for (let k = 0; k < n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t
+      out.push([0, 1].map((j) => 0.5 * (2 * p1[j] + (p2[j] - p0[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * t3)))
+    }
+  }
+  return out
+}
+
+function crossings(poly, v) { // of the outline with the line y = v, in turned coordinates
+  const xs = []
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length]
+    if ((a[1] <= v) !== (b[1] <= v)) xs.push(a[0] + ((v - a[1]) / (b[1] - a[1])) * (b[0] - a[0]))
+  }
+  return xs.sort((p, q) => p - q)
+}
+
+// Rows run at `angle` (degrees); the work goes on at right angles to them, towards angle + 90 (or - 90 with back).
+// `band`: short rows of stitches standing side by side, so that the stitches point the way the work goes.
+function fill(poly, angle, { back = false, band = false, row = 2.45, long = 11, rand } = {}) {
+  const work = band ? angle - 90 : angle
+  const r = (work * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r)
+  const turn = poly.map(([x, y]) => [x * c + y * s, -x * s + y * c])
+  const from = ([u, v]) => [u * c - v * s, u * s + v * c]
+  let lo = Infinity, hi = -Infinity
+  for (const p of turn) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]) }
+  const out = [], j = () => (rand() - 0.5)
+  if (!band) {
+    const n = Math.max(1, Math.round((hi - lo) / row))
+    for (let i = 0; i < n; i++) {
+      const v = lo + ((i + 0.5) * (hi - lo)) / n, xs = crossings(turn, v), line = []
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const w = xs[k + 1] - xs[k]
+        if (w < 1.6) continue
+        if (w <= long * 1.45) { line.push([[xs[k] + j() * 0.7, v + j() * 0.5], [xs[k + 1] + j() * 0.7, v + j() * 0.5]]); continue }
+        const off = ((i * 0.38) % 1) * long
+        let x = xs[k]
+        const cuts = [x]
+        for (let e = xs[k] + (off < 4 ? off + long : off); e < xs[k + 1] - 3.5; e += long) cuts.push(e)
+        cuts.push(xs[k + 1])
+        for (let q = 0; q + 1 < cuts.length; q++) line.push([[cuts[q] + 0.4, v + j() * 0.5], [cuts[q + 1] - 0.4, v + j() * 0.5]])
+      }
+      if (i % 2) line.reverse().forEach((l) => l.reverse())
+      out.push(line)
+    }
+  } else {
+    // the same outline cut into bands, each band filled with columns
+    const n = Math.max(1, Math.round((hi - lo) / long)), h = (hi - lo) / n
+    let l = Infinity, g = -Infinity
+    for (const p of turn) { l = Math.min(l, p[0]); g = Math.max(g, p[0]) }
+    const flip = turn.map(([u, v]) => [v, u]), cols = Math.max(1, Math.round((g - l) / row))
+    const rows = Array.from({ length: n }, () => [])
+    for (let q = 0; q < cols; q++) {
+      const u = l + ((q + 0.5) * (g - l)) / cols, vs = crossings(flip, u)
+      for (let k = 0; k + 1 < vs.length; k += 2) for (let b = 0; b < n; b++) {
+        const shift = (q % 2) * h * 0.28, a = Math.max(vs[k], lo + b * h + (b ? shift : 0)), e = Math.min(vs[k + 1], lo + (b + 1) * h + (b < n - 1 ? shift : 0))
+        if (e - a > 1.8) rows[b].push([[u + j() * 0.5, a + 0.3], [u + j() * 0.5, e - 0.3]])
+      }
+    }
+    rows.forEach((line, b) => { if (b % 2) line.reverse(); out.push(line) })
+  }
+  if (back) out.reverse().forEach((line) => { line.reverse().forEach((l) => l.reverse()) })
+  return out.flat().map(([a, b]) => [from(a), from(b)])
+}
+
+// stitches one behind the other along a line, in `wide` rows side by side
+function along(pts, { long = 8, wide = 1, row = 2.2 } = {}) {
+  const out = []
+  const total = pts.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]), 0), n = Math.max(1, Math.round(total / long))
+  const at = (d) => {
+    for (let i = 1; i < pts.length; i++) {
+      const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+      if (d <= l || i === pts.length - 1) { const t = d / l, dx = (pts[i][0] - pts[i - 1][0]) / l, dy = (pts[i][1] - pts[i - 1][1]) / l; return [pts[i - 1][0] + dx * l * t, pts[i - 1][1] + dy * l * t, -dy, dx] }
+      d -= l
+    }
+  }
+  for (let i = 0; i < n; i++) for (let w = 0; w < wide; w++) {
+    const o = (w - (wide - 1) / 2) * row, a = at((i * total) / n), b = at(((i + 1) * total) / n - 0.3)
+    out.push([[a[0] + a[2] * o, a[1] + a[3] * o], [b[0] + b[2] * o, b[1] + b[3] * o]])
+  }
+  return out
+}
+
+// ---- figures.js
+// Everybody faces right with the feet at y = 0. A figure is a list of stitches in the order they were sewn, from the heel up;
+// each stitch hangs on a bone, so a pose moves it without tearing the row.
+const MAN_BONES = {
+  root: [null, 0, 0], torso: ['root', 0, -42], head: ['torso', 1, -89], arm: ['torso', -1, -82], tool: ['arm', 17, -62], shield: ['torso', 6, -66],
+  thighB: ['root', -4, -42], calfB: ['thighB', -4, -22], thighF: ['root', 4, -42], calfF: ['thighF', 5, -22],
+  crown: ['head', 2, -110],
+}
+const HORSE_BONES = {
+  root: [null, 0, 0], neck: ['root', 25, -50], head: ['neck', 43, -80], tail: ['root', -37, -54],
+  hindB: ['root', -20, -38], hockB: ['hindB', -21, -19], hindF: ['root', -28, -38], hockF: ['hindF', -30, -19],
+  foreB: ['root', 28, -36], kneeB: ['foreB', 29, -18], foreF: ['root', 21, -36], kneeF: ['foreF', 21, -18],
+}
+
+function build(seed, bones, make) {
+  const rand = rng(seed), stitches = [], details = []
+  const add = (part, list, z = 0) => { for (const [a, b] of list) stitches.push({ part, z, a, b, r: rand() }) }
+  const detail = (part, colour, list, z = 0) => { for (const [a, b] of list) details.push({ part, colour, z, a, b, r: rand() }) }
+  make(add, detail, (poly, angle, o = {}) => fill(poly, angle, { ...o, rand }))
+  // a detail is held by the nearest stitch of its part: when that one goes, it goes
+  for (const d of details) {
+    let best = Infinity
+    const mx = (d.a[0] + d.b[0]) / 2, my = (d.a[1] + d.b[1]) / 2
+    stitches.forEach((s, i) => {
+      if (s.part !== d.part) return
+      const e = Math.hypot((s.a[0] + s.b[0]) / 2 - mx, (s.a[1] + s.b[1]) / 2 - my)
+      if (e < best) { best = e; d.on = i }
+    })
+  }
+  const parts = {}
+  stitches.forEach((s) => { parts[s.part] = (parts[s.part] || 0) + 1 })
+  return { bones, stitches, details, parts }
+}
+
+function leg(add, f, side, x) {
+  const z = side === 'F' ? 1 : -1
+  add('calf' + side, f(round([[x - 5, 0], [x + 9, 0.5], [x + 16, -1.5], [x + 8, -7], [x + 5.5, -13], [x + 6, -22], [x - 4, -22], [x - 3.5, -10]], 4), 0, { back: true }), z)
+  add('thigh' + side, f([[x - 5, -21], [x + 6, -21], [x + 7.5, -46], [x - 7, -46]], 0, { back: true }), z)
+}
+
+function face(detail, f, beard) {
+  detail('head', 'skin', f([[1.5, -89], [10.5, -89.5], [12, -94], [12, -96.5], [17.5, -97.5], [13, -105.5], [1.5, -105.5]], 0, { back: true, row: 2.3 }), 2)
+  detail('head', 'ink', [[[7.6, -101], [9.8, -101]], [[4.6, -105], [12.6, -102.6]]], 2)
+  if (!beard) detail('head', 'ink', [[[13, -93.6], [8.4, -94.4]], [[8.4, -94.4], [5.6, -91.4]]], 2)
+}
+
+const HAUBERK = round([[-16, -33], [0, -31], [17, -34], [12.5, -58], [18, -76], [12, -89], [-8, -89.5], [-14, -78], [-10, -58]], 4)
+
+// kind: spear (foot soldier), flag (carries the pole), rider (lance, shield and plume)
+function man(seed, kind) {
+  return build(seed, MAN_BONES, (add, detail, f) => {
+    leg(add, f, 'F', 4)
+    leg(add, f, 'B', -5)
+    add('torso', f(HAUBERK, 78, { band: true, back: true, long: 10.5 }), 0)
+    detail('torso', 'ink', along([[-10.5, -57], [0, -55], [12.5, -57]], { long: 6 }), 0)
+    if (kind === 'rider') {
+      add('shield', f(round([[-8, -80], [9, -81], [11, -66], [3, -47], [-1, -41], [-7, -56], [-10, -70]], 4), 8, { back: true }), 2)
+      detail('shield', 'ink', along([[-5, -74], [-2, -56]], { long: 9 }), 2)
+      detail('shield', 'ink', along([[1.5, -76], [1, -52]], { long: 9 }), 2)
+      detail('shield', 'ink', along([[8, -75], [4, -56]], { long: 9 }), 2)
+    }
+    if (kind === 'spear') add('shield', f(round([[2, -76], [12, -78], [21, -70], [21, -58], [12, -50], [2, -53], [-3, -64]], 4), 40, { back: true }), 2)
+    if (kind === 'spear') detail('shield', 'ink', [[[5, -70], [7, -58]], [[9.5, -71], [9.5, -57]], [[14, -70], [12, -58]]], 2)
+    add('arm', f(round([[-6, -86], [4, -86], [8, -76], [19, -66], [20, -58], [13, -58], [1, -68], [-6, -76]], 3), -40, {}), kind === 'flag' ? 2 : 1)
+    if (kind === 'rider') { add('tool', along([[-26, -46], [66, -96]], { long: 9, wide: 2 }), 1); add('tool', f([[62, -98], [66, -89], [82, -105]], 60, {}), 1) }
+    if (kind === 'spear') { add('tool', along([[17, -6], [17, -116]], { long: 9, wide: 2 }), 1); add('tool', f([[12.5, -114], [21.5, -114], [17, -132]], 0, { back: true }), 1) }
+    if (kind === 'flag') add('tool', along([[17, -14], [17, -148]], { long: 9, wide: 2 }), 1)
+    add('head', f([[-9, -86], [4, -87], [3, -106], [-9, -105]], 90, { band: false }), 1)
+    add('head', f(round([[-11, -103], [0, -104], [14, -105], [11, -112], [3, -125], [-1, -125], [-9, -113]], 3), 0, { back: true }), 1)
+    face(detail, f)
+    if (kind === 'rider') add('head', f(round([[2, -121], [-2, -131], [-13, -135], [-24, -127], [-27, -115], [-20, -120], [-12, -123], [-5, -120]], 4), 60, { back: false }), 1)
+  })
+}
+
+const flag = (seed) => build(seed, MAN_BONES, (add, detail, f) => {
+  // it blows back over his shoulder; sewn from the pole to the tip
+  add('tool', f(round([[16, -147], [-6, -151], [-26, -146], [-46, -149], [-36, -136], [-47, -121], [-26, -118], [-6, -122], [16, -117]], 4), 90), 1)
+  for (const x of [0, -11, -22]) detail('tool', 'ink', along([[x, -143], [x - 7, -125]], { long: 9, wide: 2 }), 1)
+})
+
+const king = (seed) => build(seed, MAN_BONES, (add, detail, f) => {
+  add('calfF', f(round([[-1, 0], [13, 0.5], [21, -2], [11, -8], [10, -17], [0, -17]], 4), 0, { back: true }), 1)
+  add('calfB', f(round([[-11, 0], [4, 0.5], [11, -2], [1, -8], [0, -17], [-10, -17]], 4), 0, { back: true }), -1)
+  add('torso', f(round([[-20, -13], [0, -11], [21, -14], [16, -50], [19, -74], [12, -89], [-8, -89.5], [-16, -76], [-14, -50]], 4), 84, { band: true, back: true, long: 11 }), 0)
+  detail('torso', 'pale', along([[2, -14], [2, -60]], { long: 8, wide: 2 }), 0)
+  detail('torso', 'ink', along([[-15, -56], [0, -53], [16, -56]], { long: 6 }), 0)
+  add('arm', f(round([[-7, -86], [4, -86], [9, -75], [19, -66], [21, -57], [12, -55], [0, -64], [-8, -74]], 3), -40, {}), 2)
+  add('head', f([[-10, -84], [4, -87], [3, -108], [-10, -107]], 90, {}), 1)
+  face(detail, f, true)
+  add('head', f(round([[1, -96], [12, -96.5], [15, -92], [11, -78], [6, -72], [1, -80]], 4), 80, { band: true }), 2)
+  add('crown', f([[-11, -105], [14, -107], [18, -123], [9.5, -115], [3, -127], [-3.5, -114.5], [-13, -121]], 90, { long: 12 }), 2)
+  detail('crown', 'red', [[[-1, -109.5], [3, -109.8]], [[7, -110], [10, -110.2]], [[-8, -108.8], [-5, -109.2]]], 2)
+})
+
+const horse = (seed) => build(seed, HORSE_BONES, (add, detail, f) => {
+  add('tail', f(round([[-50, -10], [-44, -16], [-42, -34], [-36, -48], [-34, -56], [-43, -57], [-52, -44], [-56, -24]], 4), 80, { band: true, back: true }), 0)
+  const hind = (s, x, z) => {
+    add('hock' + s, f(round([[x - 6, 0], [x + 5, 0], [x + 3, -8], [x + 4, -20], [x - 5, -20], [x - 4, -8]], 4), 0, { back: true }), z)
+    add('hind' + s, f(round([[x - 4.5, -18], [x + 4.5, -18], [x + 13, -34], [x + 13, -46], [x - 7, -47], [x - 8, -32]], 4), 0, { back: true }), z)
+  }
+  hind('F', -30, 1)
+  hind('B', -21, -1)
+  add('root', f(round([[-37, -34], [-20, -29], [0, -27], [20, -29], [33, -36], [36, -50], [28, -59], [8, -56], [-12, -56], [-30, -60], [-39, -52]], 4), 0, { band: true, long: 10 }), 0)
+  const fore = (s, x, z) => {
+    add('knee' + s, f(round([[x - 5, 0], [x + 6, 0], [x + 3.5, -8], [x + 4, -19], [x - 4, -19], [x - 3.5, -8]], 4), 0, { back: true }), z)
+    add('fore' + s, f(round([[x - 4, -17], [x + 4, -17], [x + 8, -34], [x + 7, -44], [x - 8, -44], [x - 6, -32]], 4), 0, { back: true }), z)
+  }
+  fore('F', 21, 1)
+  fore('B', 30, -1)
+  add('neck', f(round([[16, -50], [32, -38], [40, -48], [46, -66], [50, -76], [40, -86], [32, -80], [24, -66]], 4), 28, { back: true }), 1)
+  add('head', f(round([[36, -84], [40, -91], [47, -88], [58, -76], [66, -67], [64, -60], [57, -60], [48, -69], [40, -73]], 4), 135, {}), 1)
+  add('head', f([[37, -86], [44, -88], [40, -99]], 90, {}), 1)
+  detail('head', 'ink', [[[49, -80.5], [51.5, -79]], [[60, -65], [61.5, -63.5]]], 1)
+  detail('head', 'pale', along([[56, -76.5], [50, -67]], { long: 6 }), 1)
+  detail('neck', 'pale', along([[52, -70], [34, -54], [16, -58]], { long: 7 }), 1)
+})
+
+const still = { root: [null, 0, 0] }
+const goose = (seed) => build(seed, { root: [null, 0, 0], neck: ['root', 13, -14] }, (add, detail, f) => {
+  add('root', f(round([[-30, -22], [-22, -14], [-14, -4], [2, 0], [16, -4], [21, -13], [14, -21], [-4, -21], [-18, -20]], 4), 90, { back: true, long: 11 }), 0)
+  add('neck', f(round([[9, -14], [20, -12], [19, -24], [18, -34], [22, -40], [16, -47], [9, -44], [8, -34], [11, -24]], 4), 0, { back: true }), 1)
+  detail('neck', 'gold', [[[20, -42], [28, -39.5]], [[20, -40], [27.5, -38.2]]], 1)
+  detail('neck', 'ink', [[[15.5, -42.4], [17.6, -42.6]]], 1)
+  detail('root', 'pale', along([[-15, -14], [-4, -8], [8, -11]], { long: 6 }), 0)
+})
+const roof = (seed) => build(seed, still, (add, detail, f) => add('root', f([[-53, 0], [53, 0], [37, -46], [-37, -46]], 90, { band: true, back: true, long: 14 }).map(([a, b]) => [[-a[0], a[1]], [-b[0], b[1]]]), 0))
+const bridge = (seed) => build(seed, still, (add, detail, f) => {
+  for (let i = 0; i < 8; i++) add('root', f([[-30, -1 - i * 6.6], [30, -1 - i * 6.6], [30, -6 - i * 6.6], [-30, -6 - i * 6.6]], 0, { back: true, long: 13 }).map(([a, b]) => [[-a[0], a[1]], [-b[0], b[1]]]), 0)
+})
+const rays = (seed) => build(seed, still, (add, detail, f) => {
+  // an evening sky in ribbons, each with a slack end
+  const rib = (pts) => add('root', f(round(pts, 4), 0, { back: true, long: 16 }), 0)
+  rib([[58, 2], [70, -7], [100, -5], [130, -9], [160, -4], [168, 2], [140, 6], [90, 6]])
+  rib([[50, -28], [66, -37], [96, -34], [128, -39], [142, -32], [128, -25], [92, -22], [62, -22]])
+  rib([[-50, -28], [-66, -37], [-96, -34], [-128, -39], [-142, -32], [-128, -25], [-92, -22], [-62, -22]])
+  rib([[-58, 2], [-70, -7], [-100, -5], [-130, -9], [-160, -4], [-168, 2], [-140, 6], [-90, 6]])
+})
+const sun = (seed) => build(seed, still, (add, detail, f) => {
+  const p = [[-46, 0]]
+  for (let a = 180; a <= 360; a += 12) p.push([46 * Math.cos((a * Math.PI) / 180), 46 * Math.sin((a * Math.PI) / 180)])
+  add('root', f(p, 0, { long: 12 }), 0)
+})
+const lamp = (seed) => build(seed, still, (add, detail, f) => add('root', f([[-19, 0], [19, 0], [19, -40], [-19, -40]], 90, { band: true, back: true, long: 13 }), 0))
+
+const FIGURES = {
+  spear: man(11, 'spear'), bearer: man(12, 'flag'), rider: man(13, 'rider'), flag: flag(14), king: king(15), horse: horse(16),
+  goose: goose(17), roof: roof(18), bridge: bridge(19), rays: rays(20), sun: sun(21), light: lamp(22),
+}
+
+// poses: degrees for each bone; x, y move the whole figure; `hop` is how high it is off the ground
+const RIDE = { y: -20, thighF: -62, calfF: 66, thighB: -58, calfB: 60, arm: 0, torso: -3 }
+const POSES = {
+  man: {
+    stand: { torso: 1, arm: 0, tool: 24, head: -1 },
+    stepA: { thighF: -24, calfF: 8, thighB: 20, calfB: 14, torso: 5, tool: 32, y: 1.5 },
+    stepB: { thighF: 18, calfF: 16, thighB: -26, calfB: 6, torso: 5, tool: 32, y: 1.5 },
+    bearA: { thighF: -24, calfF: 8, thighB: 20, calfB: 14, torso: 2, y: 1.5 },
+    bearB: { thighF: 18, calfF: 16, thighB: -26, calfB: 6, torso: 2, y: 1.5 },
+    bear: { torso: -2, head: -3 },
+    ride: RIDE,
+    look: { torso: 4, head: 26, arm: -6, y: 33 },   // sat down on his hem, looking for his legs
+    heap: { torso: 13, head: 9, arm: 10, y: 63 },    // what is left of him lies on the ground
+    apart: { torso: 13, head: 9, headY: 25, arm: 10, y: 63 },
+    dropped: { y: 113 },                             // the flag, when nobody holds it
+    last: { torso: 6, head: 18, y: 83 },             // and at the end his head, still offended
+    seek: { torso: -4, head: -12, arm: -112, tool: 116 },       // for the flag
+    shame: { torso: 10, head: 18, arm: -122 }, // the king, a hand on his bare head
+    left: { torso: -6, head: -12, arm: 8 },         // still in the air, still proud
+    sulk: { torso: 5, head: 14, arm: 4 },           // before the water
+  },
+  horse: {
+    stand: {},
+    stepA: { hindF: -16, hockF: 10, hindB: 16, hockB: 8, foreF: 14, kneeF: 16, foreB: -24, kneeB: 12, neck: 4, tail: 6 },
+    stepB: { hindF: 14, hockF: 10, hindB: -18, hockB: 10, foreF: -24, kneeF: 12, foreB: 14, kneeB: 18, neck: -3, tail: -4 },
+    eat: { neck: 84, head: -34, tail: 4, foreF: -9, foreB: 6 },
+    back: { neck: -14, head: -16, tail: 14 },
+  },
+  goose: { stand: {}, alarm: { neck: -16, y: -3 }, bow: { neck: 14 } },
+}
+const poseSet = (kind) => (kind === 'horse' ? POSES.horse : kind === 'goose' ? POSES.goose : ['spear', 'bearer', 'rider', 'king', 'flag'].includes(kind) ? POSES.man : { stand: {} })
+
+function mixPose(a, b, t) {
+  const o = {}
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) o[k] = (a[k] || 0) * (1 - t) + (b[k] || 0) * t
+  return o
+}
+
+// a matrix for each bone, from the figure to the cloth: x, y where the feet are, face 1 (right) or -1
+function matrices(figure, pose, x, y, face = 1) {
+  const out = {}
+  const get = (name) => {
+    if (out[name]) return out[name]
+    const [parent, jx, jy] = figure.bones[name]
+    let m = parent ? get(parent) : [face, 0, 0, 1, x + face * (pose.x || 0), y + (pose.y || 0)]
+    if (pose[name + 'Y']) { m = m.slice(); m[5] += pose[name + 'Y'] } // come loose and fallen
+    const r = ((pose[name] || 0) * Math.PI) / 180
+    if (!r) return (out[name] = m)
+    const c = Math.cos(r), s = Math.sin(r), tx = jx - jx * c + jy * s, ty = jy - jx * s - jy * c
+    return (out[name] = [m[0] * c + m[2] * s, m[1] * c + m[3] * s, -m[0] * s + m[2] * c, -m[1] * s + m[3] * c, m[0] * tx + m[2] * ty + m[4], m[1] * tx + m[3] * ty + m[5]])
+  }
+  for (const name in figure.bones) get(name)
+  return out
+}
+const put = (m, p) => [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]]
+
+// ---- panels.js
+// Where things are. Two rows: their country above the river, the town below it.
+function layout(H) {
+  const e = H - 839
+  return {
+    H, sky: 119 + e * 0.12, r1: 283 + e * 0.32, r2: 475 + e * 0.55, hem: H - 178 + e * 0.1, table: H - 150,
+    get river() { return [this.r1 + 12, this.r2 - 134] },
+  }
+}
+const PLACES = [[324, 1, -1], [214, 1, -1], [104, 1, -1], [70, 2, 1], [150, 2, 1], [228, 2, 1], [306, 2, 1]]
+function placeAt(L, p) { const [x, row, face] = PLACES[p]; return { x, y: row === 1 ? L.r1 : L.r2, face } }
+
+// thread: [colour, [things in the order they were sewn], which ends hang out, how each stretch behind the cloth bends]. '-' before a thing: sewn from the other side.
+const PANELS = [
+  { // the opening: one proud knight, nobody else
+    name: 'opening', alone: true,
+    units: [{ id: 'k', man: 'rider', horse: 'horse', place: 1 }],
+    threads: [['red', ['rider'], [1, 0]], ['blue', ['horse'], [0, 0]]],
+    things: {},
+  },
+  { // each thread holds one thing
+    name: 'one',
+    units: [{ id: 'a', man: 'spear', place: 3 }, { id: 'b', man: 'rider', horse: 'horse', place: 1 }, { id: 'c', man: 'spear2', place: 0 }],
+    threads: [['red', ['spear'], [1, 0]], ['red', ['rider'], [1, 0]], ['blue', ['horse'], [1, 0]], ['blue', ['spear2'], [1, 0]], ['green', ['bridge'], [1, 0]]],
+    things: {}, hint: ['pull', 0, 0],
+  },
+  { // one thread runs through several things: the roof or the goose
+    name: 'two',
+    units: [{ id: 'a', man: 'bearer', flag: 'flag', place: 3 }, { id: 'b', man: 'rider', horse: 'horse', place: 1 }, { id: 'c', man: 'spear2', place: 0 }],
+    threads: [['red', ['rider', 'roof', '-spear2'], [1, 0], [[-6, 40], [44, 0]]], ['green', ['goose', 'flag'], [1, 0], [[10, 40]]], ['blue', ['bearer', 'horse'], [1, 0], [[56, 30]]]],
+    things: {}, hint: ['look', 0, 0],
+  },
+  { // gold, two ends to every thread, and the sunset
+    name: 'three',
+    units: [{ id: 'a', man: 'rider', horse: 'horse', place: 3 }, { id: 'b', man: 'spear2', place: 1 }, { id: 'c', man: 'king', king: true, place: 0 }],
+    threads: [['red', ['rider', 'roof', 'rays'], [1, 1], [[60, -36], [30, 0]]], ['blue', ['-spear2', 'horse'], [1, 1], [[-30, 0]]], ['gold', ['light', '-king', 'sun'], [1, 1], [[26, 0], [-26, 0]]]],
+    things: {}, hint: ['look', 2, 1],
+  },
+]
+const kindOf = (id) => id.replace(/\d$/, '')
+function standing(L, id) { // things that never move
+  return { roof: [333, L.r2 - 92], bridge: [73, L.r2 - 138], goose: [288, L.r1 + 60], rays: [206, L.sky], sun: [206, L.sky], light: [356, L.r2 - 48] }[kindOf(id)]
+}
+const LAST = PANELS.length - 1
+
+// ---- sim.js
+// The rules. No page, no picture, no sound: touches and time go in, events come out.
+const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t))
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v)
+
+const counts = {}
+function counted(kind, parts) { // how many stitches of these parts come before each stitch
+  const key = kind + parts.join()
+  if (counts[key]) return counts[key]
+  const c = [0]
+  FIGURES[kind].stitches.forEach((s, i) => c.push(c[i] + (!parts.length || parts.includes(s.part) ? 1 : 0)))
+  return (counts[key] = c)
+}
+
+class Sim {
+  constructor({ H = 839, version = 'a', save = null } = {}) {
+    this.L = layout(H); this.version = version; this.events = []; this.time = 0
+    this.done = []; this.opened = false; this.sewn = false
+    if (!save || !this.restore(save)) this.enter(0)
+  }
+  emit(type, data = {}) { this.events.push({ type, ...data }) }
+
+  // ---- setting a panel up
+  enter(index) {
+    const P = PANELS[index]
+    this.scene = 'panel'; this.index = index; this.P = P; this.pull = null; this.owed = false
+    this.won = 0; this.lost = 0; this.resew = 0; this.slide = 0; this.scars = []; this.hedges = []; this.needle = null; this.idle = 0; this.taught = false
+    this.advancing = 0; this.moves = 0; this.sewing = null; this.peek = null
+    this.things = {}; this.threads = []
+    P.threads.forEach(([colour, seq, ends, bends = []], t) => {
+      const s = []
+      seq.forEach((name, q) => {
+        const rev = name[0] === '-', id = rev ? name.slice(1) : name, n = FIGURES[kindOf(id)].stitches.length
+        if (q) s.push({ run: true })
+        this.things[id] = { id, kind: kindOf(id), colour, thread: t, first: s.length, n, rev, x: 0, y: 0, face: 1, pose: {}, anim: null }
+        for (let i = 0; i < n; i++) s.push({ thing: id, i: rev ? n - 1 - i : i })
+      })
+      this.threads.push({ colour, seq: seq.map((n) => n.replace('-', '')), s, n: s.length, lo: 0, hi: s.length, ends, bends })
+    })
+    this.units = P.units.map((u) => ({ ...u, start: u.place, step: 0, state: '', lost: false, foot: false, out: 0 }))
+    this.settle()
+  }
+  settle() { // everything where it belongs, at once
+    for (const u of this.units) this.aim(u, true)
+    for (const id in this.things) { const at = standing(this.L, id); if (at) Object.assign(this.things[id], { x: at[0], y: at[1], anim: null }) }
+  }
+  static threadsOf(index) { return PANELS[index].threads.map(([colour, seq]) => [colour, seq.reduce((n, id) => n + FIGURES[kindOf(id.replace('-', ''))].stitches.length, seq.length - 1)]) }
+  // a hint waits: the world stands still in any case, and the finger is there from the first moment
+  get hint() {
+    if (this.lost > 1.1 && !this.finger) return { kind: 'tap', x: 206, y: this.L.r2 + 84 }
+    if (this.scene !== 'panel' || this.pull || this.lost || this.resew || this.won || this.slide) return null
+    if (this.index === 0) return this.left('rider') > 0 && (!this.taught || this.idle > 2.6) && this.units[0].out < 100 ? { kind: 'pull', t: 0, end: 0 } : null
+    if (this.version === 'b' && this.needle && !this.sewn && !this.advancing) { const u = this.units.filter((v) => this.reaches(v)).sort((a, b) => b.place - a.place)[0]; if (u) { const [x0, , x1, y1] = this.between(u.place); return { kind: 'sew', x: u.place === C.BANK ? 116 : (x0 + x1) / 2 + 12, y: u.place === C.BANK ? this.L.r1 + 34 : y1 - 6 } } }
+    return this.taught ? null : { kind: this.P.hint[0], t: this.P.hint[1], end: this.P.hint[2] }
+  }
+  get view() { // what part of the cloth fills the glass
+    const z = this.index === 0 ? 1.72 : 1, L = this.L
+    return this.index === 0 ? { z, ox: C.W / 2 - 212 * z, oy: L.H * 0.545 - L.r1 * z } : { z, ox: 0, oy: 0 }
+  }
+  resize(H) { this.L = layout(H); if (this.pull) this.cancel(); this.settle() }
+
+  // ---- what is still there
+  has(id, i) { const t = this.things[id], th = this.threads[t.thread], k = t.first + (t.rev ? t.n - 1 - i : i); return k >= th.lo && k < th.hi }
+  left(id, ...parts) { // how much of these parts, 0 to 1
+    const t = this.things[id], th = this.threads[t.thread], a = clamp(th.lo - t.first, 0, t.n), b = clamp(th.hi - t.first, 0, t.n)
+    if (b <= a) return 0
+    if (b - a === t.n) return 1
+    const c = counted(t.kind, parts), from = t.rev ? t.n - b : a, to = t.rev ? t.n - a : b // what is there is always one stretch
+    return (c[to] - c[from]) / c[t.n]
+  }
+  legs(u) {
+    const m = u.man, k = this.things[m].kind, on = (s) => (k === 'king' ? this.left(m, 'calf' + s) : this.left(m, 'calf' + s, 'thigh' + s)) >= C.HALF
+    return on('F') || on('B')
+  }
+  horseUp(u) {
+    const legs = ['hockF hindF', 'hockB hindB', 'kneeF foreF', 'kneeB foreB'].filter((p) => this.left(u.horse, ...p.split(' ')) >= C.HALF).length
+    return legs >= 3 && this.left(u.horse, 'root') >= C.HALF
+  }
+  bridge() { return !this.things.bridge || this.left('bridge') >= C.BRIDGE }
+
+  // what somebody can do now
+  condition(u) {
+    if (this.left(u.man, 'torso') < C.HALF) return 'undone'
+    if (u.king && this.left(u.man, 'crown') < C.GONE) return 'shame'
+    if (u.lost) return 'seek'
+    if (u.horse && !u.foot && this.horseUp(u)) return 'ride'
+    return this.legs(u) ? 'walk' : 'stuck'
+  }
+  goes(u) { const c = this.condition(u); return c === 'ride' || c === 'walk' }
+  reaches(u) { return this.goes(u) && (u.place > C.BANK || this.bridge()) }
+
+  // after each stitch: who notices
+  notice() {
+    for (const u of this.units) {
+      if (u.horse && !u.foot && !this.horseUp(u)) u.foot = true
+      if (u.flag && !u.flagGone && this.left(u.flag) < C.GONE) {
+        u.flagGone = true
+        for (const v of this.units) if (v !== u && v.place < u.place) v.lost = true
+        this.emit('flag')
+      }
+      this.aim(u)
+    }
+  }
+  stateOf(u) {
+    const c = this.condition(u)
+    return c === 'walk' || c === 'ride' ? c + (!this.bridge() && u.place <= C.BANK ? ' wait' : '') : c === 'undone' && !this.legs(u) ? (this.left(u.man, 'torso', 'arm', 'tool', 'shield') < 0.08 ? 'last' : this.left(u.man, 'torso', 'shield') < 0.1 ? 'apart' : 'heap') : c
+  }
+  aim(u, now = false, sew = false) {
+    const c = this.condition(u), at = u.out ? { ...placeAt(this.L, u.place), x: 214 - u.out } : placeAt(this.L, u.place), state = this.stateOf(u)
+    if (!now && !sew && u.state === state && !u.moved) return
+    const step = sew ? (u.step % 2 ? 'stepA' : 'stepB') : 'stand', waits = state.endsWith('wait')
+    const pose = { ride: 'ride', walk: waits ? 'sulk' : step, stuck: 'look', seek: 'seek', shame: 'shame' }[c] || (/^(heap|apart|last)$/.test(state) ? state : '')
+    let man = pose && POSES.man[pose]
+    if (c === 'seek' && u.horse && !u.foot && this.horseUp(u)) man = { ...POSES.man.ride, head: -14, arm: -112, tool: 104, torso: -6 }
+    if (u.flag && /^st[ae]/.test(pose)) man = POSES.man[{ stand: 'bear', stepA: 'bearA', stepB: 'bearB' }[pose]]
+    if (c === 'stuck' && !u.foot && u.horse) man = POSES.man.ride
+    if (man && u.horse && u.foot && c === 'walk') man = { ...man, tool: -22 } // a lance is long for a man on foot
+    const others = this.goes(u) && !u.out ? this.units.filter((v) => v !== u) : [], blocked = others.some((v) => { const h = v.horse && this.things[v.horse]; return h && (v.stay || !this.goes(v)) && this.left(v.horse) > 0.15 && h.y === at.y && Math.abs(h.x - at.x) < 30 }) ? 60 : others.some((v) => v.place === u.place && !this.goes(v)) ? 34 : 0
+    if (sew || (now && !u.state)) u.off = blocked
+    const base = { x: at.x + (u.off || 0) * at.face, y: at.y, face: at.face } // past somebody who has stopped
+    if (u.round && u.place < C.GATE) { // on his way round a hedge
+      const to = placeAt(this.L, u.place + 1), w = u.round / (this.around(u.place) + 1)
+      base.x += (to.x - at.x) * w; base.y += (to.y - at.y) * w + 11
+    }
+    if (c === 'seek' && !u.horse) base.face = -at.face // he turns round to look for it
+    if (man) this.go(u.man, { ...base, x: base.x - (u.horse && !u.foot ? 6 * at.face : 0), pose: man, ...(c === 'undone' ? { x: this.things[u.man].x, y: at.y } : {}) }, now, sew && c !== 'undone')
+    else if (now && !u.state) this.go(u.man, { ...base, pose: POSES.man.stand }, now, sew)
+    if (u.flag) this.go(u.flag, { ...base, pose: c === 'undone' && !this.legs(u) ? POSES.man.dropped : man || this.things[u.man].pose }, now, sew)
+    if (u.horse && !u.stay) {
+      const eats = c === 'undone' && !u.foot, rides = c === 'ride' || (c === 'seek' && !u.foot)
+      this.go(u.horse, { ...base, pose: POSES.horse[eats ? (this.P.alone ? (u.out ? step : 'back') : 'eat') : rides ? (waits ? 'back' : step) : 'stand'] }, now, sew)
+      if (u.foot) u.stay = true // what is left of it stays where it is
+    }
+    u.state = sew ? state + ' on his way' : state
+  }
+  go(id, to, now, sew) {
+    const t = this.things[id]
+    if (now) { Object.assign(t, to, { anim: null }); return }
+    const from = this.sample(t)
+    t.anim = { from, to, t: 0, dur: sew ? C.SEW : C.POSE, sew }
+    Object.assign(t, to)
+  }
+  sample(t, extra = 0) { // the pose somebody is in now, as a whole
+    const a = t.anim
+    if (!a) return { x: t.x, y: t.y, face: t.face, pose: t.pose }
+    const u = ease((a.t + extra) / a.dur)
+    if (a.sew) return u > 0.5 ? a.to : a.from
+    return { x: a.from.x + (a.to.x - a.from.x) * u, y: a.from.y + (a.to.y - a.from.y) * u, face: a.to.face, pose: mixPose(a.from.pose, a.to.pose, u) }
+  }
+  // both ends of one stitch of a thing on the cloth
+  placer(id, extra = 0) {
+    const t = this.things[id], F = FIGURES[t.kind], a = t.anim
+    if (!a || !a.sew) {
+      const s = this.sample(t, extra), m = matrices(F, s.pose, s.x, s.y, s.face)
+      return (st) => { const k = m[st.part], p = put(k, st.a), q = put(k, st.b); return [p[0], p[1], q[0], q[1], 0] }
+    }
+    // sewn anew one place further on: stitch after stitch leaves here and arrives there
+    const m0 = matrices(F, a.from.pose, a.from.x, a.from.y, a.from.face), m1 = matrices(F, a.to.pose, a.to.x, a.to.y, a.to.face), n = F.stitches.length, time = (a.t + extra) / a.dur
+    return (st, i) => {
+      const w = ease((time - 0.55 * (i / n)) / 0.45), p0 = put(m0[st.part], st.a), q0 = put(m0[st.part], st.b)
+      if (w <= 0) return [...p0, ...q0, 0]
+      const p1 = put(m1[st.part], st.a), q1 = put(m1[st.part], st.b)
+      if (w >= 1) return [...p1, ...q1, 0]
+      const up = Math.sin(w * Math.PI) * 7, e = ease(w * 1.1), b = ease(w * 1.1 - 0.1) // its head goes before its tail
+      return [p0[0] + (p1[0] - p0[0]) * e, p0[1] + (p1[1] - p0[1]) * e - up, q0[0] + (q1[0] - q0[0]) * b, q0[1] + (q1[1] - q0[1]) * b - up, up / 7]
+    }
+  }
+  stitchAt(e) { return this.placer(e.thing)(FIGURES[this.things[e.thing].kind].stitches[e.i], e.i) }
+
+  // ---- loose ends. end 0 is where the thread begins, 1 where it stops
+  exit(t, end) { // where the thread leaves the cloth
+    const th = this.threads[t]
+    if (th.lo >= th.hi) return null
+    const at = (k, far) => { const e = th.s[k], p = this.stitchAt(e), start = (end === 0) !== this.things[e.thing].rev; return (start !== !!far) ? [p[0], p[1]] : [p[2], p[3]] }
+    const k = end ? th.hi - 1 : th.lo
+    if (!th.s[k].run) return at(k)
+    const w = this.pull && this.pull.t === t && this.pull.end === end ? this.pull.part : 0, before = this.pull && this.pull.last ? this.pull.last : at(end ? k - 1 : k + 1), next = at(end ? k - 1 : k + 1)
+    const bend = this.bend(th, k), q = 1 - w, mx = (before[0] + next[0]) / 2 + bend[0] * 2, my = (before[1] + next[1]) / 2 + bend[1] * 2
+    return [before[0] * q * q + mx * 2 * q * w + next[0] * w * w, before[1] * q * q + my * 2 * q * w + next[1] * w * w]
+  }
+  bend(th, k) { let r = -1; for (let i = 0; i <= k; i++) if (th.s[i].run) r++; return th.bends[r] || [0, 0] }
+  loose() { // every end that hangs out: where it leaves the cloth and where its tip is
+    const out = []
+    this.threads.forEach((th, t) => th.ends.forEach((on, end) => {
+      if (!on || th.lo >= th.hi) return
+      if (this.pull && this.pull.t === t && this.pull.end === end) return
+      const a = this.exit(t, end), away = this.tail(t, end)
+      out.push({ t, end, a, tip: [a[0] + away[0], a[1] + away[1]] })
+    }))
+    return out
+  }
+  tail(t, end) {
+    const th = this.threads[t], k = end ? th.hi - 1 : th.lo, e = th.s[k], kind = e.run ? '' : this.things[e.thing].kind
+    const dir = { goose: [-20, 20], bridge: [25, 12], horse: end ? [20, 18] : [-14, 24], sun: [12, 26], rays: [-10, 26], light: [-4, 29], flag: [-12, 26] }[kind] || [-7, 28]
+    return (kind === 'spear' || kind === 'king') && this.things[e.thing].rev && !end === (th.s[th.lo] === e) ? [-this.things[e.thing].face * 23, 13] : dir
+  }
+  near(sx, sy) { // the loose end within reach of a touch, in screen points
+    const v = this.view
+    let best = null, d = C.GRAB
+    for (const l of this.loose()) {
+      const ax = l.a[0] * v.z + v.ox, ay = l.a[1] * v.z + v.oy, bx = l.tip[0] * v.z + v.ox, by = l.tip[1] * v.z + v.oy
+      const u = clamp(((sx - ax) * (bx - ax) + (sy - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1), 0, 1), e = Math.hypot(sx - ax - (bx - ax) * u, sy - ay - (by - ay) * u)
+      if (e <= d) { d = e; best = l }
+    }
+    return best
+  }
+
+  under(sx, sy) { // the thread of what he touches elsewhere: it shows itself, but only a loose end can be pulled
+    const v = this.view, x = (sx - v.ox) / v.z, y = (sy - v.oy) / v.z
+    let d = 13, best = null
+    this.threads.forEach((th, t) => {
+      const at = {}
+      if (th.ends.some(Boolean)) for (let k = th.lo; k < th.hi; k++) { const e = th.s[k]; if (e.run) continue; const p = (at[e.thing] ||= this.placer(e.thing))(FIGURES[this.things[e.thing].kind].stitches[e.i], e.i), q = Math.hypot((p[0] + p[2]) / 2 - x, (p[1] + p[3]) / 2 - y); if (q < d) { d = q; best = { t, k } } }
+    })
+    if (!best) return null
+    const th = this.threads[best.t]
+    return { t: best.t, end: th.ends[0] && th.ends[1] ? +(best.k - th.lo > th.hi - best.k) : +!th.ends[0] }
+  }
+
+  // ---- the thumb, in screen points
+  down(x, y) {
+    if (this.scene !== 'panel' || this.slide || this.resew) return
+    this.idle = 0; this.finger = [x, y]
+    if (this.lost) { if (this.lost > 0.7) this.again(); return }
+    const l = this.near(x, y)
+    if (!l) { this.emit('touch'); if (this.version === 'b') this.sewFrom(x, y); if (!this.sewing) this.peek = this.under(x, y); return }
+    this.pull = { t: l.t, end: l.end, x0: x, y0: y, x, y, on: false, part: 0, count: 0, inThing: 0, hi: 0, moved: 0, runs: 0, last: null, since: this.time }
+    if (this.P.hint && this.P.hint[0] === 'look') this.taught = true
+    this.emit('hold', { t: l.t })
+  }
+  move(x, y) {
+    this.finger = this.finger && [x, y]
+    if (this.sewing) return this.sewTo(x, y)
+    const p = this.pull
+    if (!p) return
+    this.idle = 0
+    p.x = x; p.y = y
+    if (p.free) return
+    if (!p.on) {
+      const far = Math.hypot(x - p.x0, y - p.y0)
+      if (far <= C.DRAG) return
+      // it counts from where the drag became clear, however quick the thumb was
+      p.x = p.x0 + ((x - p.x0) * C.DRAG) / far; p.y = p.y0 + ((y - p.y0) * C.DRAG) / far
+      p.on = true; p.hi = this.reach(p); this.taught = true
+      p.x = x; p.y = y
+      this.emit('start')
+    }
+    const d = this.reach(p)
+    if (d < p.hi - C.SLACK) p.hi = d + C.SLACK
+    if (d > p.hi) { const by = d - p.hi; p.hi = d; this.draw(by) }
+  }
+  reach(p) { const v = this.view, a = this.exit(p.t, p.end); return a ? Math.hypot(p.x - a[0] * v.z - v.ox, p.y - a[1] * v.z - v.oy) : 0 }
+  draw(by) { // so much thread comes out
+    const p = this.pull, th = this.threads[p.t]
+    p.moved += by
+    let left = by
+    while (left > 0 && !p.free) {
+      const k = p.end ? th.hi - 1 : th.lo, e = th.s[k]
+      const cost = e.run ? C.RUN : C.SLOW + (C.FAST - C.SLOW) * clamp(p.inThing / C.RAMP, 0, 1), need = cost * (1 - p.part)
+      const d0 = this.reach(p)
+      if (left < need) { p.part += left / cost; left = 0; if (e.run) { p.hi += this.reach(p) - d0; this.emit('run', { by }) } break }
+      left -= need
+      const at = e.run ? null : this.stitchAt(e), start = (p.end === 0) !== (at ? this.things[e.thing].rev : false)
+      p.last = e.run ? null : start ? [at[2], at[3]] : [at[0], at[1]]
+      if (p.end) th.hi--; else th.lo++
+      p.part = 0
+      if (e.run) { p.inThing = 0; p.runs++; this.emit('through') } else {
+        p.count++; p.inThing++
+        this.scars.push(at.slice(0, 4))
+        this.emit('stitch', { t: p.t, colour: th.colour, at, k: p.end ? 1 - th.hi / th.n : th.lo / th.n, thing: e.thing, speed: p.inThing })
+        this.notice()
+      }
+      if (th.lo >= th.hi) { p.free = true; this.emit('free', { t: p.t }) } else p.hi += this.reach(p) - d0
+    }
+  }
+  up(x, y) {
+    this.peek = null
+    if (this.sewing) return this.sewEnd(true)
+    this.finger = null
+    const p = this.pull
+    if (!p) return
+    this.move(x, y); this.pull = null
+    if (p.last && !p.free) this.skipRun(p)
+    if (!p.count && !p.part) { this.emit('let'); return }
+    this.emit('stop', { count: p.count })
+    this.thread(p)
+    if (p.count || this.owed) this.after(true)
+  }
+  cancel() { // the touch was taken away: stop, and nobody takes it for a decision
+    this.peek = null
+    if (this.sewing) return this.sewEnd(false)
+    this.finger = null
+    const p = this.pull
+    if (!p) return
+    this.pull = null
+    if (p.last && !p.free) this.skipRun(p)
+    this.emit('stop', { count: 0 })
+    this.thread(p)
+    if (p.count) { this.owed = true; this.after(false) }
+  }
+  thread(p) { if (this.version === 'b' && this.index && p.count * C.HEDGE >= C.HEDGE_LEAST) this.needle = { colour: this.threads[p.t].colour, left: p.count * C.HEDGE } }
+  skipRun(p) { // a stretch behind the cloth that was begun is laid back; the loose end hangs where the last thing stopped
+    const th = this.threads[p.t], k = p.end ? th.hi - 1 : th.lo
+    if (th.lo < th.hi && th.s[k].run) { if (p.end) th.hi--; else th.lo++ }
+  }
+  after(decided) {
+    this.notice()
+    if (this.P.alone) return
+    if (!this.units.some((u) => this.reaches(u))) { if (!this.won) { this.won = 1e-6; this.owed = false; this.emit('won') } return }
+    if (!decided) return
+    this.owed = false; this.advance()
+  }
+  advance() {
+    this.moves++
+    const taken = new Set()
+    for (const u of [...this.units].sort((a, b) => b.place - a.place)) {
+      if (!this.goes(u)) continue
+      if (u.place === C.BANK && !this.bridge()) { taken.add(u.place); continue }
+      const next = u.place + 1
+      if (taken.has(next) || this.hedged(u)) { taken.add(u.place); continue }
+      u.place = next; u.step++; taken.add(next)
+      this.aim(u, false, true)
+    }
+    this.advancing = C.SEW
+    this.emit('advance')
+  }
+
+  // ---- the second version: he can also sew. The thread he has just pulled is in the needle, and it makes a hedge of that length
+  sewFrom(x, y) {
+    const v = this.view, p = [(x - v.ox) / v.z, (y - v.oy) / v.z]
+    if (!this.needle || this.won || this.index === 0 || p[1] > this.L.r2 + 20 || p[1] < this.L.r1 - 112) return // where nobody walks no hedge is of use
+    this.sewing = { x0: x, y0: y, at: p, pts: [p], long: 0, on: false }
+  }
+  sewTo(x, y) {
+    const s = this.sewing, v = this.view
+    this.idle = 0
+    if (!s.on && Math.hypot(x - s.x0, y - s.y0) <= C.DRAG) return
+    if (!s.on) { s.on = true; this.hedges.push({ colour: this.needle.colour, pts: s.pts, long: 0 }); this.sewn = true }
+    const to = [clamp((x - v.ox) / v.z, 26, 386), clamp((y - v.oy) / v.z, this.L.r1 - 112, this.L.r2)], last = s.pts[s.pts.length - 1], d = Math.hypot(to[0] - last[0], to[1] - last[1]), step = Math.min(d, this.needle.left)
+    if (step < 2.5) return
+    s.pts.push([last[0] + ((to[0] - last[0]) * step) / d, last[1] + ((to[1] - last[1]) * step) / d])
+    this.needle.left -= step; s.long += step; this.hedges[this.hedges.length - 1].long = s.long
+    this.emit('sew', { x: to[0] })
+  }
+  sewEnd() {
+    const s = this.sewing
+    this.sewing = null; this.finger = null
+    if (!s.on) return
+    if (s.long < C.HEDGE_LEAST) { this.hedges.pop(); this.needle.left += s.long } else if (this.needle.left < C.HEDGE_LEAST) this.needle = null
+    this.emit('stop', { count: 0 })
+  }
+  between(p) { // the piece of road from one place to the next
+    if (p === C.BANK) return [28, this.L.r1 - 90, 120, this.L.r2 - 90]
+    const a = placeAt(this.L, p), b = placeAt(this.L, Math.min(p + 1, C.GATE))
+    return [Math.min(a.x, b.x), a.y - 110, Math.max(a.x, b.x), a.y + 6]
+  }
+  around(p) { // how many times longer the way is with a hedge in it
+    const [x0, y0, x1, y1] = this.between(p)
+    let long = 0
+    for (const h of this.hedges) for (let i = 1; i < h.pts.length; i++) { const x = (h.pts[i][0] + h.pts[i - 1][0]) / 2, y = (h.pts[i][1] + h.pts[i - 1][1]) / 2; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) long += Math.hypot(h.pts[i][0] - h.pts[i - 1][0], h.pts[i][1] - h.pts[i - 1][1]) }
+    return long < C.HEDGE_LEAST ? 0 : Math.min(C.HEDGE_MOST, 1 + Math.floor(long / C.HEDGE_LONG))
+  }
+  hedged(u) {
+    if (!this.hedges.length || (u.round || 0) >= this.around(u.place)) { u.round = 0; return false }
+    u.round = (u.round || 0) + 1; u.step++
+    this.aim(u, false, true)
+    return true
+  }
+
+  again() { // the panel is sewn up again
+    this.resew = 1e-6; this.lost = 0; this.won = 0; this.owed = false; this.emit('resew')
+    this.from = this.threads.map((t) => [t.lo, t.hi])
+    for (const u of this.units) Object.assign(u, { place: u.start, step: 0, lost: false, foot: false, stay: false, flagGone: false, state: '', off: 0, round: 0 })
+    this.hedges = []; this.needle = null
+    const keep = this.threads.map((t) => [t.lo, t.hi])
+    this.threads.forEach((t) => { t.lo = 0; t.hi = t.n })
+    this.settle()
+    this.threads.forEach((t, i) => { [t.lo, t.hi] = keep[i] })
+  }
+
+  // ---- time
+  step(dt = C.STEP) {
+    this.time += dt; this.idle += dt
+    if (this.scene === 'hall') { this.hall += dt; return }
+    const p = this.pull, was = p && p.on && !p.free ? this.reach(p) : 0
+    for (const id in this.things) { const t = this.things[id]; if (t.anim && (t.anim.t += dt) >= t.anim.dur) t.anim = null }
+    if (was) p.hi += this.reach(p) - was // when the embroidery itself moves, that pulls nothing out and leaves no slack
+    if (this.advancing && (this.advancing -= dt) <= 0) {
+      this.advancing = 0
+      for (const u of this.units) this.aim(u) // feet together again
+      if (this.units.some((u) => u.place >= C.GATE)) { this.lost = 1e-6; if (this.pull) this.cancel(); this.emit('lost') }
+    }
+    if (this.lost) this.lost += dt
+    if (this.resew) {
+      this.resew += dt
+      const w = clamp(this.resew / C.RESEW, 0, 1)
+      this.threads.forEach((t, i) => { t.lo = Math.round(this.from[i][0] * (1 - w)); t.hi = Math.round(this.from[i][1] + (t.n - this.from[i][1]) * w) })
+      if (w >= 1) { this.resew = 0; this.scars = []; this.emit('ready') }
+    }
+    if (this.P.alone) this.leaving(dt)
+    if (this.won && !this.slide) { this.won += dt; if (this.won > C.WON && !this.finger && this.idle > 0.9) this.next() }
+    if (this.slide && (this.slide += dt) >= C.SLIDE) {
+      this.slide = 0
+      this.emit('ready')
+    }
+  }
+  leaving(dt) { // the horse goes home without him
+    const u = this.units[0]
+    if (this.condition(u) !== 'undone') return
+    u.wait = (u.wait || 0) + dt
+    if (u.out < 330 && u.wait > (u.out ? 0.46 : 0.85)) { u.wait = 0; u.out += 46; u.step++; u.moved = true; this.aim(u, false, true); u.moved = false; this.emit('hoof') }
+    if (!this.won && !this.pull && u.out > 180) this.won = 0.5
+  }
+  next() {
+    this.done[this.index] = this.snapshot()
+    if (this.index === 0) this.opened = true
+    this.emit('leave')
+    if (this.index === 0 && this.aside) { const back = this.aside; this.aside = null; this.done = back.done; this.apply(back.now); this.slide = 1e-6; return } // back to where he was
+    if (this.index >= LAST) { this.scene = 'hall'; this.hall = 0; this.emit('hall'); return }
+    this.enter(this.index + 1)
+    this.slide = 1e-6
+  }
+
+  // ---- keeping
+  snapshot() {
+    return {
+      i: this.index, t: this.threads.map((t) => [t.lo, t.hi]), u: this.units.map((u) => [u.place, u.step, +u.lost, +u.foot, +!!u.flagGone, u.out, u.off || 0, u.round || 0]),
+      x: Object.fromEntries(this.units.flatMap((u) => [u.man, u.horse].filter(Boolean)).map((id) => { const t = this.things[id]; return [id, [Math.round(t.x), t.y < this.L.r2 - 70 ? 1 : 2, t.face, t.pose, Math.round(t.y - (t.y < this.L.r2 - 70 ? this.L.r1 : this.L.r2))]] })),
+      s: this.scars.map((s) => [...s.map((v) => Math.round(v * 10) / 10)]), h: this.L.H, o: +this.owed, w: this.won ? 1 : 0, m: this.moves, hd: this.hedges, nd: this.needle, tg: +this.taught, sw: +!!this.sewn,
+    }
+  }
+  apply(s) {
+    this.enter(s.i)
+    s.t.forEach(([lo, hi], i) => { this.threads[i].lo = lo; this.threads[i].hi = hi })
+    s.u.forEach(([place, step, lost, foot, flagGone, out, off, round], i) => Object.assign(this.units[i], { place, step, lost: !!lost, foot: !!foot, flagGone: !!flagGone, out, off, round, state: 'kept' }))
+    this.settle()
+    const from = layout(s.h)
+    for (const id in s.x) { const [x, row, face, pose, dy = 0] = s.x[id]; Object.assign(this.things[id], { x, y: (row === 1 ? this.L.r1 : this.L.r2) + dy, face, pose, anim: null }) }
+    for (const u of this.units) if (u.foot) u.stay = true
+    this.scars = s.s.map(([a, b, c, d]) => { const dy = b < from.r1 + 5 ? (b < from.sky + 8 ? this.L.sky - from.sky : this.L.r1 - from.r1) : this.L.r2 - from.r2; return [a, b + dy, c, d + dy] })
+    this.owed = !!s.o; this.moves = s.m || 0; this.hedges = s.hd || []; this.needle = s.nd || null; this.taught = !!s.tg; this.sewn = !!s.sw
+    if (s.w) this.won = 0.5
+    else if (this.units.some((u) => u.place >= C.GATE)) this.lost = 1
+  }
+  openAgain() { // the opening once more; afterwards he is back where he was
+    if (this.scene === 'panel' && this.index > 0) this.aside = { now: this.snapshot(), done: this.done }
+    this.done = this.done.slice(); this.enter(0)
+  }
+  store() {
+    if (this.aside) return { v: 2, scene: 'panel', now: this.aside.now, done: this.aside.done, opened: true }
+    return { v: 2, scene: this.scene, now: this.scene === 'hall' ? null : this.snapshot(), done: this.done, opened: this.opened }
+  }
+  restore(save) {
+    try {
+      if (save.v !== 2) return false
+      this.done = save.done || []; this.opened = !!save.opened
+      if (save.scene === 'hall') { this.apply(this.done[LAST]); this.scene = 'hall'; this.hall = 99 } else this.apply(save.now)
+      return true
+    } catch { return false }
+  }
+}
+
+// ---- atlas.js
+// One small picture that holds a stitch in every colour and every light. Everything sewn is drawn from it.
+const COLOURS = {
+  red: [176, 38, 34], blue: [44, 84, 142], green: [58, 116, 66], gold: [222, 164, 44],
+  wall: [150, 124, 92], stone: [120, 106, 88], water: [112, 128, 128], earth: [122, 104, 66],
+  mred: [132, 72, 56], mblue: [84, 100, 116], mgold: [168, 134, 76], mgreen: [98, 112, 76],
+  pale: [228, 214, 182], skin: [226, 196, 158], ink: [46, 32, 26], dark: [38, 24, 18], thimble: [170, 166, 156],
+}
+const LEVELS = 9, CW = 56, CH = 16
+const names = Object.keys(COLOURS)
+const ROW = Object.fromEntries(names.map((n, i) => [n, i]))
+
+function canvas(w, h) {
+  const c = document.createElement('canvas')
+  c.width = Math.ceil(w); c.height = Math.ceil(h)
+  c.g = c.getContext('2d', { willReadFrequently: true })
+  return c
+}
+const mix = (c, to, t) => `rgb(${c.map((v, i) => Math.round(v + (to[i] - v) * t)).join()})`
+
+// more light on a colour keeps it that colour: first stronger, only then paler
+const lit = (c, t) => { const top = Math.max(...c), f = Math.min(1 + t * 0.75, 246 / top); return c.map((v) => Math.round(Math.min(255, v * f + (([255, 226, 160][c.indexOf(v)] - v * f) * Math.max(0, t - 0.25) * 0.3)))) }
+
+function makeAtlas() {
+  const c = canvas(CW * LEVELS, CH * (names.length + 1)), g = c.g, rand = rng(5)
+  names.forEach((n, row) => {
+    for (let l = 0; l < LEVELS; l++) {
+      const x = l * CW, y = row * CH, q = l / (LEVELS - 1) // 0 in the shade, 1 full in the light
+      const base = q < 0.5 ? mix(COLOURS[n], [20, 10, 14], (0.5 - q) * 1.05) : `rgb(${lit(COLOURS[n], (q - 0.5) * 1.9).join()})`
+      g.save()
+      g.beginPath(); g.roundRect(x + 1.5, y + 2, CW - 3, CH - 4, (CH - 4) / 2); g.clip()
+      g.fillStyle = base; g.fillRect(x, y, CW, CH)
+      if (n !== 'dark') {
+        const s = g.createLinearGradient(0, y + 2, 0, y + CH - 2)
+        s.addColorStop(0, `rgba(255,240,205,${0.1 + q * 0.3})`); s.addColorStop(0.32, `rgba(255,240,205,${0.16 + q * 0.42})`)
+        s.addColorStop(0.55, 'rgba(255,240,205,0)'); s.addColorStop(0.7, 'rgba(20,6,10,0)'); s.addColorStop(1, 'rgba(20,6,10,.42)')
+        g.fillStyle = s; g.fillRect(x, y, CW, CH)
+        // the twist of the thread
+        g.lineWidth = 1
+        for (const v of [4.6, 7.4, 10]) { g.strokeStyle = `rgba(20,8,10,${0.16 + rand() * 0.12})`; g.beginPath(); g.moveTo(x, y + v + 1.4); g.bezierCurveTo(x + CW * 0.3, y + v - 1, x + CW * 0.7, y + v + 1.2, x + CW, y + v - 1.2); g.stroke() }
+        const e = g.createLinearGradient(x, 0, x + CW, 0) // it dips into the cloth at both ends
+        e.addColorStop(0, 'rgba(15,5,8,.4)'); e.addColorStop(0.13, 'rgba(15,5,8,0)'); e.addColorStop(0.87, 'rgba(15,5,8,0)'); e.addColorStop(1, 'rgba(15,5,8,.4)')
+        g.fillStyle = e; g.fillRect(x, y, CW, CH)
+      }
+      g.restore()
+    }
+  })
+  // where a stitch was: a paler dash and two holes
+  const y = names.length * CH
+  g.save()
+  g.filter = 'none'
+  for (const [w, a] of [[13, 0.05], [9, 0.06], [5, 0.07]]) { g.strokeStyle = `rgba(255,240,208,${a})`; g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(8, y + 8); g.lineTo(CW - 8, y + 8); g.stroke() }
+  for (const x of [5, CW - 5]) {
+    g.fillStyle = 'rgba(255,240,208,.25)'; g.beginPath(); g.ellipse(x + 0.8, y + 9.2, 4, 4, 0, 0, 7); g.fill()
+    g.fillStyle = 'rgba(52,34,20,.6)'; g.beginPath(); g.ellipse(x, y + 8, 2.6, 2.6, 0, 0, 7); g.fill()
+  }
+  g.restore()
+  c.scar = y
+  return c
+}
+
+function linenTile(k) {
+  // a coarse plain weave: threads over and under
+  const n = 32, p = Math.max(5, Math.round(3.1 * k)), size = n * p, c = canvas(size, size), g = c.g, img = g.createImageData(size, size), d = img.data, rand = rng(9)
+  const a = Array.from({ length: n * 2 }, () => (rand() - 0.5) * 17), slub = Array.from({ length: n * n }, () => (rand() - 0.5) * 15)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = (x / p) | 0, j = (y / p) | 0, u = (x % p) / p - 0.5 + 0.5 / p, v = (y % p) / p - 0.5 + 0.5 / p, over = (i + j) % 2
+    const across = over ? v : u, down = over ? u : v
+    const shade = 1 - 2.5 * across * across - 1.1 * down * down, light = over ? -v * 16 : -u * 13
+    const t = -34 + shade * 44 + light + a[over ? j : n + i] + slub[j * n + i] + (rand() - 0.5) * 9, o = (y * size + x) * 4
+    d[o] = 188 + t; d[o + 1] = 164 + t * 0.95; d[o + 2] = 124 + t * 0.84; d[o + 3] = 255
+  }
+  g.putImageData(img, 0, 0)
+  return c
+}
+
+// ---- needle.js
+// Draws stitches. `k` is device pixels to a point.
+const LX = -0.8, LY = -0.6 // where the candle is
+
+class Needle {
+  constructor(atlas) { this.atlas = atlas }
+  on(g, k, ox = 0, oy = 0) { this.g = g; this.k = k; this.ox = ox; this.oy = oy; return this }
+  // one sprite of the atlas laid from a to b
+  lay(row, level, ax, ay, bx, by, thick, over) {
+    let dx = bx - ax, dy = by - ay
+    const l = Math.hypot(dx, dy) || 0.01
+    if (dy / l * -LX + dx / l * LY > 0) { ax = bx; ay = by; dx = -dx; dy = -dy } // keep the lit side to the light
+    const c = dx / l, s = dy / l, k = this.k, w = l + over * 2, x = ax - c * over + s * (thick / 2) + this.ox, y = ay - s * over - c * (thick / 2) + this.oy
+    this.g.setTransform(((c * k) * w) / CW, ((s * k) * w) / CW, ((-s * k) * thick) / CH, ((c * k) * thick) / CH, x * k, y * k)
+    this.g.drawImage(this.atlas, level * CW, row * CH, CW, CH, 0, 0, CW, CH)
+  }
+  under(ax, ay, bx, by, thick = 4.9) { this.lay(ROW.dark, 3, ax + 0.3, ay + 0.55, bx + 0.3, by + 0.55, thick, 1.35) }
+  stitch(colour, r, ax, ay, bx, by, lift = 0, thick = 3.1) {
+    const l = Math.hypot(bx - ax, by - ay) || 1, sheen = Math.abs(((by - ay) * -LX + (bx - ax) * LY) / l) // brightest across the light
+    let q = 2.1 + sheen * 2.6 + (r - 0.5) * 1.7 + lift
+    q = q < 0 ? 0 : q > LEVELS - 1 ? LEVELS - 1 : Math.round(q)
+    this.lay(ROW[colour], q, ax, ay, bx, by, thick, 0.5)
+  }
+  scar(ax, ay, bx, by) { this.lay(this.atlas.scar / CH, 0, ax, ay, bx, by, 3.6, 0.8) }
+  done() { this.g.setTransform(1, 0, 0, 1, 0, 0) }
+}
+
+// ---- scenery.js
+// What stands still on the cloth, sewn in dull thread: whatever is in bright thread can come undone, whatever is dull cannot.
+const letters = {
+  L: [[[0, 0], [0, 1], [0.62, 1]]], O: [[[0.4, 0], [0.08, 0.22], [0.08, 0.78], [0.4, 1], [0.72, 0.78], [0.72, 0.22], [0.4, 0]]],
+  S: [[[0.66, 0.14], [0.36, 0], [0.08, 0.2], [0.2, 0.44], [0.56, 0.56], [0.66, 0.82], [0.36, 1], [0.04, 0.86]]],
+  E: [[[0.62, 0], [0, 0], [0, 1], [0.62, 1]], [[0, 0.5], [0.5, 0.5]]], T: [[[0, 0], [0.76, 0]], [[0.38, 0], [0.38, 1]]],
+  H: [[[0, 0], [0, 1]], [[0.68, 0], [0.68, 1]], [[0, 0.5], [0.68, 0.5]]], R: [[[0, 1], [0, 0], [0.48, 0.04], [0.62, 0.26], [0.46, 0.5], [0, 0.52]], [[0.34, 0.52], [0.66, 1]]],
+  A: [[[0, 1], [0.38, 0], [0.76, 1]], [[0.14, 0.64], [0.62, 0.64]]], D: [[[0, 0], [0, 1], [0.44, 0.94], [0.7, 0.66], [0.7, 0.34], [0.44, 0.06], [0, 0]]],
+}
+function word(text, cx, y, h) {
+  const out = [], w = h * 1.02
+  let x = cx - ((text.length - 0.3) * w) / 2
+  for (const ch of text) { for (const line of letters[ch] || []) out.push(...along(line.map(([a, b]) => [x + a * h, y + b * h]), { long: 4.6 })); x += w }
+  return out
+}
+
+// each layer: [colour, stitches, lift]
+function scenery(L, name) {
+  const rand = rng(77), f = (p, a, o = {}) => fill(p, a, { ...o, rand }), out = [], add = (c, s, lift = -0.6) => out.push([c, s, lift])
+  const box = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  const ground = (y, x0, x1) => {
+    add('earth', f(box(x0, y, x1, y + 7.5), 0, { long: 13 }))
+    for (let x = x0 + 12; x < x1 - 8; x += 21 + rand() * 16) add('mgreen', [[[x, y + 1], [x - 3.5, y - 5]], [[x + 2, y + 1], [x + 2.5, y - 7]], [[x + 4, y + 1], [x + 8, y - 4]]])
+  }
+  if (name === 'opening') { ground(L.r1 + 1, 40, 390); return out }
+
+  // the woven border, all the way round
+  const low = L.r2 + 30
+  const rail = (a, b) => add('mgold', along([a, b], { long: 9, wide: 2, row: 2.3 }), -0.8)
+  rail([10, 42], [402, 42]); rail([10, 8], [402, 8]); rail([10, low], [402, low]); rail([10, low + 30], [402, low + 30])
+  rail([4, 8], [4, low + 30]); rail([20, 42], [20, low]); rail([392, 42], [392, low]); rail([408, 8], [408, low + 30])
+  const gem = (x, y, r, c) => { add(c, f([[x - r, y], [x, y - r * 0.92], [x + r, y], [x, y + r * 0.92]], 0, { long: 9 }), -1); add('pale', [[[x - 2.4, y], [x + 2.4, y]]], -2) }
+  const many = ['mred', 'mblue']
+  for (let i = 0; i < 12; i++) { const x = 35 + i * 31.1; if (i !== 11) gem(x, 25, 9, many[i % 2]); gem(x, low + 15, 8, many[(i + 1) % 2]) }
+  const n = Math.round((low - 60) / 34)
+  for (let i = 0; i < n; i++) { const y = 62 + ((i + 0.3) * (low - 66)) / n; gem(12, y, 5.6, many[i % 2]); gem(400, y, 5.6, many[i % 2]) }
+
+  ground(L.r1 + 1, 28, 386)
+  ground(L.r2 + 1, 28, 386)
+  // the river between their country and the town
+  const [r0, r1] = L.river, rows = 6
+  for (let i = 0; i < rows; i++) {
+    const y = r0 + 6 + ((r1 - r0 - 10) * i) / (rows - 1), line = []
+    for (let x = 28; x <= 386; x += 6) line.push([x, y + Math.sin(x * 0.115 + i * 1.9) * 2.3])
+    add(i % 2 ? 'water' : 'mblue', along(line, { long: 11, wide: 1 + (i % 3 === 0) }), 0.1)
+  }
+  for (const x of [39, 107]) add('stone', along([[x, L.r1 + 3], [x, L.r2 - 132]], { long: 9, wide: 2 }), 0.5) // what the bridge lies on
+  // the town
+  const y = L.r2
+  add('wall', f(box(286, y - 92, 380, y), 0, { long: 11, back: true }), 0.2)
+  add('stone', along([[286, y - 90], [380, y - 90]], { long: 9, wide: 2 }))
+  add('earth', f(round([[290, y], [290, y - 40], [297, y - 54], [308, y - 60], [319, y - 54], [326, y - 40], [326, y]], 1), 90, { band: true, long: 30 }), 0.9)
+  for (const v of [14, 36]) add('ink', along([[291, y - v], [325, y - v]], { long: 11, wide: 1 }), 1) // a door of planks, with a ring
+  add('mgold', [[[318, y - 27], [321, y - 23]], [[321, y - 23], [318, y - 19]]], 2.5)
+  add('stone', along([[288.5, y], [288.5, y - 40], [296, y - 56], [308, y - 62.5], [320, y - 56], [327.5, y - 40], [327.5, y]], { long: 7, wide: 2 }), 0.6)
+  add('ink', f(box(335, y - 88, 377, y - 47), 0, { long: 14 }), -1.5)
+  add('stone', along([[334, y - 46], [334, y - 90], [378, y - 90], [378, y - 46]], { long: 7 }), 1.2) // the dark room
+  add('stone', along([[334.5, y - 45], [378, y - 45]], { long: 8, wide: 2 }), 1)
+  // under the roof
+  for (const x of [-46, -26, -6, 14, 34, 50]) add('stone', along([[333 + x, y - 93], [333 + x * 0.66, y - 137]], { long: 8 }), -0.3)
+  add('stone', along([[296, y - 138], [370, y - 138]], { long: 8 }), -0.3)
+  if (name === 'one') add('mred', f([[280, y - 92], [386, y - 92], [370, y - 138], [296, y - 138]], 90, { band: true, back: true, long: 9.5 }), -0.7)
+  if (name !== 'one') for (let i = 0; i < 6; i++) add('stone', f(box(43, L.r2 - 189 + i * 8.6, 103, L.r2 - 183 + i * 8.6), 0, { long: 13 }), 0.8)
+  if (name === 'three') add('mblue', along([[40, L.sky + 5], [372, L.sky + 5]], { long: 12 }), 0)
+  return out
+}
+
+// ---- hall.js
+// Morning. The three panels hang side by side with their holes, and the town has come to look.
+const soft = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t))
+const HALL = { DAWN: 1.5, BACK: 2.6, COME: 2.4 }
+const HALL_DONE = HALL.DAWN + HALL.BACK + HALL.COME
+
+function panelPicture(pic, H, saved, k) {
+  const s = new Sim({ H }); s.apply(saved); s.L = { ...s.L }
+  const h = s.L.r2 + 74, c = canvas(C.W * k, h * k), was = [pic.H, pic.linen, pic.look, pic.flag, pic.glad]
+  pic.H = h; pic.linen = null; pic.look = [-0.4, 0.6]; pic.flag = 0; pic.glad = 0
+  pic.paintCloth(c.g, s, k, true)
+  const n = pic.needle.on(c.g, k)
+  for (const q of s.scars) n.scar(...q)
+  pic.hedges(n.on(c.g, k), s); n.on(c.g, k)
+  for (const ids of pic.groups(s)) { pic.figure(n.on(c.g, k), s, ids, 0); if (ids[0] === 'light') pic.woman(c.g, s, n) }
+  if (!s.things.light) pic.woman(c.g, s, n.on(c.g, k))
+  n.done(); [pic.H, pic.linen, pic.look, pic.flag, pic.glad] = was
+  c.h = h
+  return c
+}
+
+function room(k, H) { // plaster, a beam, a floor, and light from a high window
+  const c = canvas(C.W * k, H * k), g = c.g, rand = rng(61), floor = H - 128
+  g.scale(k, k)
+  const w = g.createLinearGradient(0, 0, C.W, H * 0.8); w.addColorStop(0, '#f4e6c8'); w.addColorStop(0.5, '#dccaa6'); w.addColorStop(1, '#a8926f')
+  g.fillStyle = w; g.fillRect(0, 0, C.W, H)
+  for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(${rand() < 0.5 ? '255,248,226' : '126,102,70'},${rand() * 0.07})`; g.fillRect(rand() * C.W, rand() * floor, 3 + rand() * 22, 0.6 + rand() * 1.6) }
+  // the window lies in the wall as a patch of sun
+  g.save(); g.globalAlpha = 0.5; g.fillStyle = '#fff4d0'
+  for (const [x, y] of [[-30, 60], [40, 36]]) for (let q = 0; q < 4; q++) { g.beginPath(); const u = x + q * 26, v = y + q * 84; g.moveTo(u, v); g.lineTo(u + 58, v - 20); g.lineTo(u + 80, v + 56); g.lineTo(u + 22, v + 76); g.fill() }
+  g.restore()
+  // the beam they hang from
+  const b = g.createLinearGradient(0, 198, 0, 218); b.addColorStop(0, '#8a5c38'); b.addColorStop(0.35, '#6d4326'); b.addColorStop(1, '#38200f')
+  g.fillStyle = 'rgba(70,44,24,.28)'; g.fillRect(0, 216, C.W, 9); g.fillStyle = b; g.fillRect(0, 200, C.W, 16)
+  const f = g.createLinearGradient(0, floor, 0, H); f.addColorStop(0, '#8e6c46'); f.addColorStop(1, '#4c311d')
+  g.fillStyle = f; g.fillRect(0, floor, C.W, H - floor); g.fillStyle = 'rgba(50,28,14,.4)'; g.fillRect(0, floor, C.W, 3)
+  g.strokeStyle = 'rgba(44,24,12,.45)'; g.lineWidth = 1.4
+  for (let i = -8; i < 17; i++) { g.beginPath(); g.moveTo(206 + (i - 4) * 34, floor); g.lineTo(206 + (i - 4) * 62, H); g.stroke() }
+  return c
+}
+
+// Seen from behind. x, foot, tall; a body as one cloak, a head, perhaps an arm that points
+function person(g, x, y, h, coat, head, o, t) {
+  const sway = Math.sin(t * 0.8 + x) * 0.012, turn = Math.sin(t * 0.37 + x * 0.7) * 0.05
+  g.save(); g.translate(x, y); g.fillStyle = 'rgba(40,20,10,.34)'; g.beginPath(); g.ellipse(h * 0.12, 0, h * 0.27, h * 0.045, 0, 0, 7); g.fill()
+  g.rotate(sway); g.scale(h / 100, h / 100)
+  const c = g.createLinearGradient(-19, 0, 21, 0); c.addColorStop(0, coat[0]); c.addColorStop(0.45, coat[1]); c.addColorStop(1, coat[2])
+  if (o.point) { g.strokeStyle = coat[1]; g.lineWidth = 8.5; g.lineCap = 'round'; g.beginPath(); g.moveTo(o.point * 10, -72); g.lineTo(o.point * 22, -83 + Math.sin(t * 1.3) * 1.2); g.lineTo(o.point * 26, -101 + Math.sin(t * 1.3) * 2); g.stroke(); g.fillStyle = '#d9a77c'; g.beginPath(); g.arc(o.point * 26.4, -105 + Math.sin(t * 1.3) * 2, 3.4, 0, 7); g.fill() }
+  g.fillStyle = c; g.beginPath(); g.moveTo(-19, -1); g.bezierCurveTo(-18, -30, -15, -48, -14, -62); g.bezierCurveTo(-14, -76, -7, -80, 0, -80); g.bezierCurveTo(7, -80, 14, -76, 14, -62); g.bezierCurveTo(15, -48, 18, -30, 20, -1); g.quadraticCurveTo(0, 3.5, -19, -1); g.fill()
+  g.strokeStyle = 'rgba(30,14,10,.24)'; g.lineWidth = 1.3
+  for (const q of [-9, -2, 6, 12]) { g.beginPath(); g.moveTo(q * 1.2, -2); g.quadraticCurveTo(q * 0.9, -28, q * 0.6, -50); g.stroke() }
+  if (o.belt) { g.strokeStyle = 'rgba(40,20,12,.7)'; g.lineWidth = 2.6; g.beginPath(); g.moveTo(-14.8, -47); g.quadraticCurveTo(0, -43.5, 14.8, -47); g.stroke() }
+  g.translate(0, -80); g.rotate(turn + (o.tilt || 0))
+  g.fillStyle = '#d9a77c'; g.beginPath(); g.roundRect(-3.6, -6, 7.2, 10, 3); g.fill()
+  const d = g.createLinearGradient(-9, 0, 10, 0); d.addColorStop(0, head[0]); d.addColorStop(1, head[1]); g.fillStyle = d
+  if (o.kerchief) { g.beginPath(); g.moveTo(-10, 0); g.bezierCurveTo(-12, -14, -7, -21, 0, -21); g.bezierCurveTo(7, -21, 12, -14, 10, 0); g.quadraticCurveTo(4, 3, 1.5, 9); g.lineTo(-1.5, 9); g.quadraticCurveTo(-4, 3, -10, 0); g.fill(); g.strokeStyle = 'rgba(90,70,50,.4)'; g.lineWidth = 1; g.beginPath(); g.moveTo(-9, -5); g.quadraticCurveTo(0, 0, 9, -5); g.stroke() } else { g.beginPath(); g.ellipse(0, -10, 8.4, 9.8, 0, 0, 7); g.fill(); if (o.cap) { g.fillStyle = o.cap; g.beginPath(); g.moveTo(-9.4, -11); g.bezierCurveTo(-9, -24, 9, -24, 9.4, -11); g.quadraticCurveTo(0, -7.5, -9.4, -11); g.fill() } }
+  g.restore()
+}
+function gooseLive(g, x, y, s, t) {
+  g.save(); g.translate(x, y); g.fillStyle = 'rgba(40,20,10,.3)'; g.beginPath(); g.ellipse(4, 0, 24 * s, 5 * s, 0, 0, 7); g.fill(); g.scale(s, s)
+  g.strokeStyle = '#c67a2c'; g.lineWidth = 2.6; g.beginPath(); g.moveTo(-3, -9); g.lineTo(-4, -1); g.moveTo(5, -9); g.lineTo(5, -1); g.stroke()
+  const c = g.createLinearGradient(-20, -30, 20, 0); c.addColorStop(0, '#fffaf0'); c.addColorStop(1, '#b9ab92'); g.fillStyle = c
+  g.beginPath(); g.moveTo(-26, -24); g.bezierCurveTo(-14, -28, 4, -30, 14, -22); g.bezierCurveTo(20, -14, 10, -6, 0, -6); g.bezierCurveTo(-12, -6, -18, -14, -26, -24); g.fill()
+  const n = Math.sin(t * 0.9) > 0.3 ? 2.4 : 0
+  g.strokeStyle = '#f5ecdc'; g.lineWidth = 6.4; g.lineCap = 'round'; g.beginPath(); g.moveTo(10, -20); g.quadraticCurveTo(17, -32, 13 + n, -46); g.stroke()
+  g.fillStyle = '#fffaf0'; g.beginPath(); g.ellipse(14 + n, -48, 5, 4.4, 0, 0, 7); g.fill(); g.fillStyle = '#d8862e'; g.beginPath(); g.moveTo(18 + n, -50); g.lineTo(26 + n, -47); g.lineTo(18 + n, -45.4); g.fill(); g.fillStyle = '#2a1a14'; g.beginPath(); g.arc(15.4 + n, -49.2, 0.9, 0, 7); g.fill()
+  g.restore()
+}
+
+function drawHall(pic, sim) {
+  const g = pic.g, k = pic.k, H = pic.H
+  if (!pic.hallKept) pic.hallKept = { room: room(k, H), panels: [1, 2, 3].map((i) => (sim.done[i] ? panelPicture(pic, H, sim.done[i], k * (i === 3 ? 1 : 0.62)) : null)) }
+  const { room: wall, panels } = pic.hallKept, t = sim.hall, back = soft((t - HALL.DAWN) / HALL.BACK), dawn = soft(t / HALL.DAWN), s = 0.305
+  // the camera: from the last panel filling the glass to the whole wall
+  const home = [8, 143, 278][2], z = 1 + (1 / s - 1) * (1 - back), cx = home * (1 - back), cy = 226 * (1 - back)
+  g.setTransform(k * z, 0, 0, k * z, -cx * z * k, -cy * z * k)
+  g.imageSmoothingQuality = 'high'
+  g.drawImage(wall, 0, 0, C.W, H)
+  panels.forEach((c, i) => {
+    if (!c) return
+    const x = 8 + i * 135, y = 226 + Math.sin(sim.time * 0.7 + i) * 0.25, w = C.W * s, h = c.h * s
+    g.fillStyle = 'rgba(66,40,22,.3)'; g.fillRect(x + 5, y + 5, w, h)
+    g.fillStyle = '#4a2c18'; for (let q = 0; q < 5; q++) g.fillRect(x + 6 + q * 28, y - 13, 4, 14)
+    g.drawImage(c, x, y, w, h)
+    g.strokeStyle = 'rgba(214,190,140,.95)'; g.lineWidth = 0.9; for (let q = 1; q < w; q += 2.4) { g.beginPath(); g.moveTo(x + q, y + h); g.lineTo(x + q + 0.3, y + h + 5); g.stroke() }
+    const l = g.createLinearGradient(x, y, x + w, y + h); l.addColorStop(0, 'rgba(255,248,220,.2)'); l.addColorStop(1, 'rgba(90,60,30,.12)'); g.fillStyle = l; g.fillRect(x, y, w, h)
+  })
+  g.setTransform(k, 0, 0, k, 0, 0)
+  const foot = H - 62, come = (d) => soft((t - HALL.DAWN - HALL.BACK * 0.62 - d) / 1.5), y = (d) => foot + (1 - come(d)) * 330
+  person(g, 92, y(0.35) - 26, 226, ['#7d8f6a', '#5f7350', '#36422e'], ['#6b4a2c', '#3f2917'], { cap: '#8a4a34', belt: 1 }, sim.time)
+  person(g, 318, y(0.6) - 22, 232, ['#a86a4a', '#8a4d34', '#4c2718'], ['#8c8378', '#564e46'], { point: -1, belt: 1 }, sim.time)
+  person(g, 206, y(0) + 6, 216, ['#8ea2b4', '#647a90', '#384757'], ['#a85a48', '#6e3328'], { kerchief: 1, tilt: 0.06 }, sim.time)
+  person(g, 262, y(0.9) + 24, 128, ['#d0a85a', '#b0843c', '#6a4a1e'], ['#a5703a', '#5f3b1b'], { tilt: -0.08 }, sim.time)
+  gooseLive(g, 142, y(0.8) + 34, 1.15, sim.time)
+  // night goes
+  if (dawn < 1 && pic.night) { g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1 - dawn; g.drawImage(pic.night, 0, 0, pic.el.width, pic.el.height); if (pic.table) g.drawImage(pic.table, 0, Math.round((H - 170) * k + dawn * 200 * k)); g.globalAlpha = 1 }
+  if (t > HALL_DONE) pic.mark(g)
+}
+
+// ---- draw.js
+const rgba = (c, a) => `rgba(${c.join()},${a})`
+const light = (c, t) => lit(c, t * 1.7), shade = (c, t) => c.map((v) => Math.round(v * (1 - t)))
+const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t))
+
+// the order in which the parts of a figure lie on each other
+const orders = {}
+function order(kind) {
+  if (orders[kind]) return orders[kind]
+  const F = FIGURES[kind], m = new Map()
+  const at = (s) => { const k = s.z + s.part; if (!m.has(k)) m.set(k, { z: s.z, i: m.size, s: [], d: [] }); return m.get(k) }
+  F.stitches.forEach((s, i) => at(s).s.push(i))
+  F.details.forEach((s, i) => { let g = [...m.values()].filter((q) => F.stitches[q.s[0]].part === s.part).pop(); if (!g) g = at(s); g.d.push(i) })
+  return (orders[kind] = [...m.values()].sort((a, b) => a.z - b.z || a.i - b.i))
+}
+
+class Picture {
+  constructor(el) {
+    this.el = el; this.g = el.getContext('2d'); this.atlas = makeAtlas(); this.needle = new Needle(this.atlas)
+    this.kept = new Map(); this.key = ''; this.flying = []; this.falls = []; this.rope = null; this.pile = []; this.tension = 0; this.hold = 0; this.t = 0
+    this.hand = null; this.before = null; this.look = [0, 0]; this.cost = 0; this.dirty = true; this.flag = 0; this.glad = 0; this.hintT = 0; this.wake = 0
+  }
+  size(H, k) {
+    this.H = H; this.k = k; this.el.width = Math.round(C.W * k); this.el.height = Math.round(H * k)
+    this.kept.clear(); this.key = ''; this.before = this.leaving = null; this.rope = null; this.linen = null; this.shadow = null; this.table = null; this.hallKept = null; this.pileKept = null
+    this.hand = [262, H - 262]
+  }
+
+  // ---- finished pictures
+  cloth(sim) { // everything on the linen that stands still, and the marks of what is gone
+    const key = `${sim.index}|${this.H}|${this.k}`, committed = sim.pull ? this.scarred : sim.scars.length
+    if (this.key !== key || committed < this.scarred) {
+      const c = (this.clothKept = canvas(C.W * this.k, this.H * this.k))
+      this.paintCloth(c.g, sim, this.k); this.key = key; this.scarred = 0
+    }
+    if (this.scarred < committed) {
+      const v = sim.view, n = this.needle.on(this.clothKept.g, this.k * v.z, v.ox / v.z, v.oy / v.z)
+      for (let i = this.scarred; i < committed; i++) n.scar(...sim.scars[i])
+      n.done(); this.scarred = committed
+    }
+    return this.clothKept
+  }
+  paintCloth(g, sim, k, plain = false) {
+    const v = sim.view, L = sim.L, z = v.z
+    if (!this.linen || this.linen.z !== k * z) { this.linen = linenTile(k * z); this.linen.z = k * z }
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.fillStyle = g.createPattern(this.linen, 'repeat'); g.fillRect(0, 0, C.W * k + 1, this.H * k + 1)
+    const n = this.needle.on(g, k * z, v.ox / z, v.oy / z)
+    for (const [colour, list, lift] of scenery(L, sim.P.name)) {
+      const rand = rng(list.length)
+      if (colour !== 'water' && colour !== 'mblue') for (const [a, b] of list) n.under(a[0], a[1], b[0], b[1], 4.3)
+      for (const [a, b] of list) n.stitch(colour, rand(), a[0], a[1], b[0], b[1], lift)
+    }
+    if (sim.index === 0 && !plain) { // its name, small and quiet
+      n.on(g, k); const rand = rng(3)
+      for (const [a, b] of word('LOOSE THREAD', C.W / 2, 74, 15)) { n.under(a[0], a[1], b[0], b[1], 3.6); n.stitch('mred', rand(), a[0], a[1], b[0], b[1], 0.2, 2.4) }
+    }
+    n.done()
+  }
+  makeTable() { // where the mender sits: wood and a candle; the thimble is on the hand
+    const k = this.k, h = 170, c = canvas(C.W * k, h * k), g = c.g, rand = rng(21)
+    g.scale(k, k)
+    // the hem of the cloth and its fringe hang over the edge
+    const top = 20, w = g.createLinearGradient(0, top, 0, h)
+    w.addColorStop(0, '#2a1710'); w.addColorStop(0.12, '#4a2a1a'); w.addColorStop(1, '#28150e')
+    g.fillStyle = w; g.fillRect(0, top, C.W, h)
+    for (let i = 0; i < 46; i++) { g.strokeStyle = `rgba(${rand() < 0.5 ? '20,8,4' : '130,78,44'},${0.08 + rand() * 0.14})`; g.lineWidth = 0.6 + rand() * 1.6; const y = top + 8 + rand() * h; g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(130, y + rand() * 7 - 3, 270, y + rand() * 9 - 4, C.W, y + rand() * 6 - 3); g.stroke() }
+    g.fillStyle = 'rgba(12,4,4,.5)'; g.fillRect(0, top, C.W, 9)
+    for (let x = 1; x < C.W; x += 5.2) { const l = 15 + rand() * 8; g.lineCap = 'round'; g.strokeStyle = '#2c1c12'; g.lineWidth = 3.6; g.beginPath(); g.moveTo(x + 0.8, top - 8); g.lineTo(x + 0.8 + rand() * 2, top - 6 + l); g.stroke(); g.strokeStyle = `rgb(${168 + rand() * 30 | 0},${142 + rand() * 24 | 0},${100 + rand() * 20 | 0})`; g.lineWidth = 2.4; g.beginPath(); g.moveTo(x, top - 8); g.lineTo(x + rand() * 2, top - 8 + l); g.stroke() }
+    // candle
+    const cx = 50, cy = 128
+    g.fillStyle = 'rgba(10,3,3,.45)'; g.beginPath(); g.ellipse(cx + 16, cy + 5, 34, 9, 0, 0, 7); g.fill()
+    const brass = g.createLinearGradient(cx - 24, 0, cx + 24, 0); brass.addColorStop(0, '#c99c4c'); brass.addColorStop(0.35, '#f0cd84'); brass.addColorStop(1, '#5c3c18')
+    g.fillStyle = brass; g.beginPath(); g.ellipse(cx, cy, 25, 8, 0, 0, 7); g.fill(); g.fillStyle = 'rgba(40,20,8,.5)'; g.beginPath(); g.ellipse(cx, cy - 2, 17, 5, 0, 0, 7); g.fill()
+    const wax = g.createLinearGradient(cx - 10, 0, cx + 10, 0); wax.addColorStop(0, '#f3e4bd'); wax.addColorStop(0.5, '#e6cf9a'); wax.addColorStop(1, '#8d6f48')
+    g.fillStyle = wax; g.beginPath(); g.moveTo(cx - 9, 60); g.quadraticCurveTo(cx, 55, cx + 9, 60); g.lineTo(cx + 10, cy - 2); g.quadraticCurveTo(cx, cy + 3, cx - 10, cy - 2); g.fill()
+    g.fillStyle = '#f7ebc9'; g.beginPath(); g.ellipse(cx - 6, 70, 3, 11, 0, 0, 7); g.fill()
+    g.strokeStyle = '#2a1a12'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(cx, 60); g.lineTo(cx + 0.6, 51); g.stroke()
+    return c
+  }
+  makeNight() { // candlelight from the left: a small dark picture laid over everything
+    const c = canvas(103, 210), g = c.g, img = g.createImageData(103, 210), fx = 12, fy = 176
+    for (let y = 0; y < 210; y++) for (let x = 0; x < 103; x++) {
+      const d = Math.hypot((x - fx) * 1.05, (y - fy) * 0.62) / 118, edge = Math.max(0, Math.abs(x - 51.5) / 51.5 - 0.6) * 0.18 + Math.max(0, 0.1 - y / 210) * 1.2
+      const dark = clamp(0.01 + smooth(d) * 0.3 + edge, 0, 0.72), warm = Math.max(0, 1 - d * 1.5), o = (y * 103 + x) * 4
+      img.data[o] = 30 + warm * 170; img.data[o + 1] = 12 + warm * 84; img.data[o + 2] = 20 - warm * 6; img.data[o + 3] = 255 * Math.max(dark, warm * 0.1)
+    }
+    g.putImageData(img, 0, 0)
+    return c
+  }
+  makeShadow() { // of a hand that holds a thread between finger and thumb; the tips are at 30, 24
+    const c = canvas(330, 330), g = c.g
+    g.scale(1.5, 1.5); g.shadowColor = 'rgba(24,8,14,1)'; g.shadowBlur = 5; g.shadowOffsetX = 1000; g.fillStyle = g.strokeStyle = '#000'; g.translate(-1000 / 1.5, 14); g.lineCap = g.lineJoin = 'round'
+    const bone = (w, ...p) => { for (let i = 0; i + 3 < p.length; i += 2) { g.lineWidth = w * (1 + i * 0.07); g.beginPath(); g.moveTo(p[i], p[i + 1]); g.lineTo(p[i + 2], p[i + 3]); g.stroke() } }
+    bone(11, 33, 24, 58, 22, 86, 40, 108, 70)        // forefinger, bent
+    bone(12, 32, 32, 46, 52, 72, 76, 96, 92)         // thumb
+    bone(11, 84, 6, 108, 18, 120, 44, 124, 74)       // the others stand off
+    bone(11, 116, 2, 136, 20, 141, 46, 138, 76)
+    bone(9.5, 150, 16, 162, 36, 160, 60, 150, 86)
+    g.lineWidth = 3; g.beginPath(); g.moveTo(109, 17); g.lineTo(105, -1); g.quadraticCurveTo(113, -10, 122, -4); g.lineTo(132, 10); g.closePath(); g.stroke(); g.fill() // the thimble
+    g.beginPath(); g.moveTo(84, 78); g.lineTo(112, 52); g.lineTo(150, 62); g.lineTo(160, 92); g.lineTo(150, 128); g.lineTo(112, 122); g.closePath(); g.lineWidth = 12; g.stroke(); g.fill()
+    bone(42, 134, 112, 152, 150, 186, 212)
+    g.setTransform(1, 0, 0, 1, 0, 0); g.shadowColor = 'transparent'; g.globalCompositeOperation = 'destination-out'
+    const f = g.createLinearGradient(190, 190, 262, 300); f.addColorStop(0, 'rgba(0,0,0,0)'); f.addColorStop(1, 'rgba(0,0,0,1)'); g.fillStyle = f; g.fillRect(0, 0, 330, 330)
+    return c
+  }
+
+  // ---- sewn things
+  // ids lying together, drawn with the needle set to g; opt: lift, glow, alpha, warp, skip
+  figure(n, sim, ids, extra, opt = {}) {
+    const parts = []
+    for (const id of ids) {
+      const t = sim.things[id]
+      if (!t) continue
+      const bias = t.kind === 'horse' ? 0 : t.kind === 'rider' ? 0.5 : t.kind === 'flag' ? -5 : 0
+      const at = sim.placer(id, extra), F = FIGURES[t.kind]
+      for (const q of order(t.kind)) parts.push({ z: q.z + bias, q, id, t, F, at })
+    }
+    parts.sort((a, b) => a.z - b.z)
+    const w = opt.warp, bend = (p) => {
+      if (!w) return p
+      for (let j = 0; j < 4; j += 2) { const f = w.by * Math.exp(-((p[j] - w.x) ** 2 + (p[j + 1] - w.y) ** 2) / 460); p[j] += w.dx * f; p[j + 1] += w.dy * f }
+      return p
+    }
+    for (const { q, id, t, F, at, z } of parts) {
+      const list = []
+      for (const i of q.s) if (sim.has(id, i) && (!opt.only || opt.only(t, i))) list.push([F.stitches[i], bend(at(F.stitches[i], i)), i])
+      if ((!list.length && (opt.only || !q.d.length)) || (opt.behind && z < 0)) continue
+      if (opt.glow) { n.g.globalAlpha = opt.glow; for (const [, p] of list) n.lay(this.goldRow, 8, p[0], p[1], p[2], p[3], 9.5, 3.4); n.g.globalAlpha = 1 }
+      if (!opt.only) for (const [, p] of list) n.under(p[0], p[1], p[2], p[3])
+      for (const [s, p, i] of list) n.stitch(t.colour, s.r, p[0], p[1], p[2], p[3], (opt.lift || 0) + (p[4] ? 1.6 * p[4] : 0) + (opt.pulse ? opt.pulse(t, i) : 0), opt.dim ? 2.6 : 3.1)
+      if (!opt.only) for (const i of q.d) { const d = F.details[i]; if (sim.has(id, d.on)) { const p = bend(at(d, d.on)); n.stitch(d.colour, d.r, p[0], p[1], p[2], p[3], d.colour === 'ink' ? 0 : 0.6 + (opt.lift || 0) * 0.5, 2.7) } }
+      n.g.globalAlpha = 1
+    }
+  }
+  groups(sim) { // what lies where, from the back to the front
+    const out = []
+    for (const id of ['rays', 'sun', 'bridge', 'roof', 'light', 'goose']) if (sim.things[id]) out.push([id])
+    const rank = (u) => (sim.goes(u) ? 10 : 0) + u.place
+    for (const u of [...sim.units].sort((a, b) => rank(a) - rank(b))) out.push([u.flag, u.horse, u.man].filter(Boolean))
+    return out
+  }
+  still(sim, ids) {
+    if (sim.resew) return false
+    return ids.every((id) => !sim.things[id].anim && !(sim.pull && sim.pull.on && sim.pull.t === sim.things[id].thread))
+  }
+  keep(sim, ids, opt = null, light = '') { // a finished picture of a group that does not move, perhaps in a certain light
+    const v = sim.view, z = v.z, k = this.k * z
+    let key = sim.index + light, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+    for (const id of ids) {
+      const t = sim.things[id], th = sim.threads[t.thread]
+      key += `|${id},${clamp(th.lo, t.first, t.first + t.n)},${clamp(th.hi, t.first, t.first + t.n)},${t.x.toFixed(1)},${t.y.toFixed(1)},${t.face},${JSON.stringify(t.pose)}`
+      const r = { roof: [62, 58, 62, 10], bridge: [36, 58, 36, 6], goose: [38, 54, 36, 8], rays: [170, 56, 170, 8], sun: [52, 52, 52, 6], light: [24, 46, 24, 6] }[t.kind] || [92, 200, 92, 10]
+      x0 = Math.min(x0, t.x - r[0]); y0 = Math.min(y0, t.y - r[1]); x1 = Math.max(x1, t.x + r[2]); y1 = Math.max(y1, t.y + r[3])
+    }
+    const name = ids[ids.length - 1] + (opt ? '*' : '')
+    let q = this.kept.get(name)
+    if (q && q.key === key) return q
+    const w = Math.ceil((x1 - x0) * k), h = Math.ceil((y1 - y0) * k)
+    if (!q || q.c.width !== w || q.c.height !== h) q = { c: canvas(w, h) }
+    else q.c.g.clearRect(0, 0, w, h)
+    this.figure(this.needle.on(q.c.g, k, -x0, -y0), sim, ids, 0, opt || {}); this.needle.done()
+    q.key = key; q.x = x0; q.y = y0; q.w = x1 - x0; q.h = y1 - y0
+    this.kept.set(name, q)
+    return q
+  }
+
+  // ---- what happened
+  hear(e, sim) {
+    const v = sim.view
+    if (e.type === 'stitch') {
+      this.flying.push({ p: e.at.map((q, i) => q * v.z + (i % 2 ? v.oy : v.ox)), colour: e.colour, t: 0 })
+      this.tension = Math.min(1, this.tension + 0.3); this.pluck = 1
+      this.loops(e.colour)
+    }
+    if (e.type === 'stop' || e.type === 'free') this.letFall(sim, e.type === 'free')
+    if (e.type === 'leave') { this.before = this.leaving; this.leaving = null; this.kept.clear(); this.flag = this.glad = 0 }
+    if (e.type === 'lost') this.sigh = 0
+    if (e.type === 'resew') { this.pile = this.pile.filter((l) => l.panel !== sim.index); this.pileKept = null }
+    if (e.type === 'touch') { this.wake = 1; if (sim.peek) this.hold = 0.62 }
+    if (e.type === 'hold') this.hold = Math.max(this.hold, 0.62)
+  }
+  loops(colour, panel) {
+    this.count = (this.count || 0) + 1
+    if (this.count % 11) return
+    this.pile.push({ colour, panel: panel ?? this.index, i: this.pile.length })
+    this.fresh = 1
+  }
+  fillPile(sim) { // after the page was closed: the heap as it was
+    this.pile = []; this.count = 0; this.pileKept = null
+    const add = (panel, colour, n) => { for (let i = 0; i < n; i++) this.loops(colour, panel) }
+    for (const d of sim.done) if (d) d.t.forEach(([lo, hi], i) => { const th = this.sizes(sim, d.i)[i]; add(d.i, th[0], lo + th[1] - hi) })
+    if (sim.scene === 'panel') sim.threads.forEach((t) => add(sim.index, t.colour, t.lo + t.n - t.hi))
+  }
+  sizes(sim, i) { return sim.constructor.threadsOf(i) }
+  letFall(sim, all) {
+    const p = sim.pull, r = this.rope
+    if (!r) return
+    const pts = []
+    if (this.lineFrom && !all) for (let i = 0; i <= 9; i++) pts.push({ x: this.lineFrom[0] + ((r[0].x - this.lineFrom[0]) * i) / 9, y: this.lineFrom[1] + ((r[0].y - this.lineFrom[1]) * i) / 9, vx: 0, vy: 0 })
+    { for (const q of r.slice(1)) pts.push({ x: q.x, y: q.y, vx: 0, vy: 0 }); this.rope = null }
+    if (pts.length) this.falls.push({ pts, colour: this.lineColour, t: 0 }) // the end has come out: his hand is empty
+  }
+
+  step(dt, sim) { // things that only please the eye
+    this.t += dt
+    this.tension *= Math.exp(-dt * 7); this.pluck = (this.pluck || 0) * Math.exp(-dt * 11); this.wake = Math.max(0, this.wake - dt * 1.3)
+    this.hold = (sim.pull && !sim.pull.free) || sim.peek ? Math.min(1, this.hold + dt * 6) : Math.max(0, this.hold - dt * 5)
+    for (const f of this.flying) f.t += dt / 0.13
+    this.flying = this.flying.filter((f) => f.t < 1)
+    if (this.sigh !== undefined) this.sigh += dt
+    if (!sim.lost) this.sigh = undefined
+    this.flag = sim.lost ? Math.min(1, this.flag + dt * 1.6) : Math.max(0, this.flag - dt * 4)
+    this.glad = sim.won ? Math.min(1, this.glad + dt * 2) : Math.max(0, this.glad - dt * 3)
+    this.hintT += dt
+    const floor = this.H - 62
+    for (const f of this.falls) {
+      f.t += dt
+      f.pts.forEach((q, i) => { q.vy += 2300 * dt; q.vx = q.vx * 0.985 + Math.sin(i * 1.7 + f.t * 9) * 30 * dt; q.x += q.vx * dt + (238 + Math.sin(i * 2.3) * 74 - q.x) * dt * 2.6; q.y += q.vy * dt; const b = floor + Math.cos(i * 2.3) * 12; if (q.y > b) { q.y = b; q.vy = 0 } })
+    }
+    this.falls = this.falls.filter((f) => f.t < 0.75)
+    // the thread behind the hand hangs down to the heap
+    const p = sim.pull
+    if (p && p.on && !p.free) {
+      const end = [238, floor]
+      if (!this.rope) this.rope = Array.from({ length: 13 }, (_, i) => ({ x: p.x + ((end[0] - p.x) * i) / 12, y: p.y + ((end[1] - p.y) * i) / 12, ox: p.x, oy: p.y })).map((q) => ({ ...q, ox: q.x, oy: q.y }))
+      const r = this.rope, want = (Math.hypot(end[0] - p.x, end[1] - p.y) * 1.18 + 26) / 12
+      for (const q of r) { const vx = (q.x - q.ox) * 0.965, vy = (q.y - q.oy) * 0.965; q.ox = q.x; q.oy = q.y; q.x += vx; q.y += vy + 1500 * dt * dt }
+      for (let it = 0; it < 5; it++) {
+        r[0].x = p.x; r[0].y = p.y; r[12].x = end[0]; r[12].y = end[1]
+        for (let i = 0; i < 12; i++) { const a = r[i], b = r[i + 1], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, f = ((d - want) / d) * 0.5; a.x += dx * f; a.y += dy * f; b.x -= dx * f; b.y -= dy * f }
+        for (const q of r) if (q.y > floor + 12) q.y = floor + 12
+      }
+    }
+    // the shadow of the hand goes where the thumb is, and otherwise rests
+    const f = sim.finger, to = f ? f : [262, this.H - 262 + Math.sin(this.t * 0.9) * 3], e = 1 - Math.exp(-dt * (f ? 34 : 5))
+    this.hand[0] += (to[0] - this.hand[0]) * e; this.hand[1] += (to[1] - this.hand[1]) * e
+  }
+
+  // ---- one picture
+  frame(sim, extra) {
+    const g = this.g, k = this.k
+    if (!this.goldRow) this.goldRow = Object.keys(COLOURS).indexOf('gold')
+    this.index = sim.index
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1
+    if (sim.scene === 'hall') return drawHall(this, sim)
+    if (!this.table) this.table = this.makeTable()
+    if (!this.night) this.night = this.makeNight()
+    const slide = sim.slide ? smooth(sim.slide / C.SLIDE) : 1, shift = (1 - slide) * C.W
+    if (slide < 1 && this.before) g.drawImage(this.before, -slide * C.W * k, 0)
+    this.base = shift
+    g.drawImage(this.cloth(sim), Math.round(shift * k), 0)
+    this.things(g, sim, extra, shift)
+    if (sim.won > C.WON - 0.12 && !sim.pull) { // the cloth alone, without the light and the hand, for when it is drawn aside
+      const key = sim.threads.map((t) => t.lo + '-' + t.hi).join() + (sim.units[0].out > 300)
+      if (!this.leaving || this.leaving.key !== key) { const c = (this.leaving = canvas(this.el.width, this.el.height)); c.key = key; c.g.drawImage(this.el, 0, 0) }
+    }
+    // the table does not move with the cloth
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.drawImage(this.table, 0, Math.round((this.H - 170) * k))
+    this.drawPile(g, sim)
+    this.threads(g, sim, extra, shift)
+    this.lights(g, sim)
+    this.hint(g, sim)
+    this.mark(g)
+    if (slide >= 1) this.before = null
+  }
+  things(g, sim, extra, shift) {
+    const v = sim.view, z = v.z, k = this.k, n = this.needle, ox = (v.ox + shift) / z, oy = v.oy / z
+    if (sim.pull && this.scarred < sim.scars.length) { n.on(g, k * z, ox, oy); for (let i = this.scarred; i < sim.scars.length; i++) n.scar(...sim.scars[i]); n.done() }
+    const p = sim.pull, a = p && sim.exit(p.t, p.end)
+    let warp = null
+    if (p && p.on && a) { const tx = (p.x - v.ox) / z - a[0], ty = (p.y - v.oy) / z - a[1], d = Math.hypot(tx, ty) || 1; warp = { x: a[0], y: a[1], dx: tx / d, dy: ty / d, by: (1.4 + this.tension * 3) / Math.sqrt(z) } }
+    const peek = !p && sim.peek, show = p ? p.t : peek ? peek.t : this.demo !== undefined ? this.demo : -1, hold = p || peek ? this.hold : this.demoA || 0, lit = show >= 0 && hold > 0
+    let hedged = !sim.hedges.length
+    for (const all of this.groups(sim)) {
+      const ids = lit ? all.filter((id) => sim.things[id].thread !== show) : all
+      if (!hedged && sim.units.some((u) => all.includes(u.man))) { hedged = true; this.hedges(n.on(g, k * z, ox, oy), sim) }
+      if (!ids.length) continue
+      if (this.still(sim, ids)) { const q = this.keep(sim, ids); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(q.c, Math.round((q.x + ox) * k * z), Math.round((q.y + oy) * k * z)) } else { this.figure(n.on(g, k * z, ox, oy), sim, ids, extra, { warp }); n.done() }
+      if (ids[0] === 'light') this.woman(g, sim, n.on(g, k, shift, 0))
+    }
+    if (sim.index && !sim.things.light) this.woman(g, sim, n.on(g, k, shift, 0))
+    // the whole of the thread he touches stands out, brightest where it goes first
+    if (lit) {
+      const th = sim.threads[show], end = p ? p.end : peek ? peek.end : this.demoEnd, on = p && p.on
+      g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = `rgba(24,11,14,${hold * (on ? 0.4 : 0.6)})`; g.fillRect(0, 0, C.W * k, (this.H - 150) * k)
+      const list = (end ? [...th.seq].reverse() : th.seq).filter((id) => sim.left(id) > 0)
+      this.runs(g, sim, th, list, end, k, z, ox, oy, hold)
+      const run = ((this.t * 0.62) % 1.25) * (th.hi - th.lo)
+      const far = (t, i) => { const j = t.first + (t.rev ? t.n - 1 - i : i); return end ? th.hi - 1 - j : j - th.lo }
+      ;[...list].reverse().forEach((id, r) => {
+        const q = list.length - 1 - r, t = sim.things[id], u = sim.units.find((v) => v.man === id), live = t.anim || (on && q === 0)
+        const opt = { lift: q === 0 ? 1.7 : q === 1 ? 0.2 : -0.7, glow: q === 0 && !on ? 0.3 : 0, behind: u && u.horse && !u.foot, pulse: q === 0 ? (tt, i) => 1.5 * Math.max(0, 1 - far(tt, i) / 70) : null }
+        if (live) { this.figure(n.on(g, k * z, ox, oy), sim, [id], extra, { ...opt, warp }); n.done() } else {
+          const c = this.keep(sim, [id], opt, `${q}${on}${end}`)
+          g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(c.c, Math.round((c.x + ox) * k * z), Math.round((c.y + oy) * k * z))
+        }
+        if (on) return // a light runs along it, the way it will come undone
+        const wave = (tt, i) => 1 - Math.abs(far(tt, i) - run) / 28
+        this.figure(n.on(g, k * z, ox, oy), sim, [id], extra, { behind: opt.behind, lift: opt.lift, only: (tt, i) => wave(tt, i) > 0.1, pulse: (tt, i) => 3.6 * wave(tt, i) }); n.done()
+      })
+      if (list.includes('light')) this.woman(g, sim, n.on(g, k, shift, 0))
+    }
+    // the cloth puckers where the thread leaves it
+    if (warp) {
+      const x = (a[0] + ox) * z, y = (a[1] + oy) * z, s = 0.35 + this.tension * 0.65, at = Math.atan2(warp.dy, warp.dx)
+      g.setTransform(k, 0, 0, k, 0, 0); g.lineCap = 'round'
+      for (let i = -3; i <= 3; i++) {
+        const w = at + i * 0.42 + (i ? 0 : 0.05), l = (30 - Math.abs(i) * 5) * (0.7 + s * 0.4) * Math.sqrt(z), c = Math.cos(w), d = Math.sin(w)
+        g.lineWidth = 2.6; g.strokeStyle = `rgba(40,20,10,${0.26 * s})`; g.beginPath(); g.moveTo(x + c * 4, y + d * 4); g.quadraticCurveTo(x + c * l * 0.5 - d * i, y + d * l * 0.5 + c * i, x + c * l, y + d * l); g.stroke()
+        g.lineWidth = 1.5; g.strokeStyle = `rgba(255,236,200,${0.24 * s})`; g.beginPath(); g.moveTo(x + c * 5 - 1.6, y + d * 5 - 1.8); g.lineTo(x + c * l * 0.9 - 1.6, y + d * l * 0.9 - 1.8); g.stroke()
+      }
+    }
+    for (const f of this.flying) { // a stitch on its way out of the cloth
+      if (!p || !a) break
+      const t = smooth(f.t), x = (a[0] + ox) * z, y = (a[1] + oy) * z, dx = warp ? warp.dx : 0, dy = warp ? warp.dy : 1, l = 15 * z, q = f.p
+      n.on(g, k); n.stitch(f.colour, 0.5, q[0] + shift + (x + dx * l * 0.4 - q[0]) * t, q[1] + (y + dy * l * 0.4 - q[1]) * t - Math.sin(t * 3.1) * 5, q[2] + shift + (x + dx * l * 1.6 - q[2]) * t, q[3] + (y + dy * l * 1.6 - q[3]) * t - Math.sin(t * 3.1) * 5, 3, 3.1 * z * 0.9); n.done()
+    }
+  }
+  hedges(n, sim) { // plain bushes, a stitch to either side
+    for (const h of sim.hedges) {
+      const list = []; let rest = 0, j = 0
+      for (let i = 1; i < h.pts.length; i++) {
+        const [ax, ay] = h.pts[i - 1], [bx, by] = h.pts[i], d = Math.hypot(bx - ax, by - ay) || 1
+        for (; rest < d; rest += 2.3) { const x = ax + ((bx - ax) * rest) / d, y = ay + ((by - ay) * rest) / d, s = j++ % 5, o = [-9, 4, 0, 9, -4][s]; list.push([x + o * 0.35, y, x + o * 1.15, y - [6, 11, 13, 6, 11][s]]) }
+        rest -= d
+      }
+      for (const p of list) n.under(...p)
+      list.forEach((p, i) => n.stitch(h.colour, (i * 0.37) % 1, ...p, 0.2))
+    }
+    n.done()
+  }
+  needleAt(g, sim) { // the thread he has just pulled is in the needle; what hangs from it is what is left
+    const d = sim.needle, f = sim.sewing && sim.finger ? sim.finger : this.hand, x = f[0], y = f[1], long = Math.min(150, d.left * 0.8), w = Math.sin(this.t * 1.6) * 4
+    this.cord(g, [[x + 13, y + 17], [x + 24, y + 24 + long * 0.1], [x + 16 + w, y + 20 + long * 0.5], [x + 24 + w * 1.4, y + 22 + long]], d.colour, 2.8)
+    g.lineCap = 'round'; g.strokeStyle = 'rgba(30,12,10,.7)'; g.lineWidth = 4.6; g.beginPath(); g.moveTo(x - 9, y - 12); g.lineTo(x + 14, y + 18); g.stroke()
+    g.strokeStyle = '#e8e2d2'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(x - 9, y - 12); g.lineTo(x + 14, y + 18); g.stroke()
+  }
+  runs(g, sim, th, list, end, k, z, ox, oy, hold) { // behind the cloth: a ridge that leads on to the next thing
+    g.setTransform(k * z, 0, 0, k * z, ox * k * z, oy * k * z); g.lineCap = 'round'
+    for (let i = 0; i + 1 < list.length; i++) {
+      const a = sim.things[list[i]], b = sim.things[list[i + 1]], at = (t, far) => { const e = th.s[(far !== !!end) ? t.first + t.n - 1 : t.first], p = sim.stitchAt(e); return p }
+      const p = at(a, true), q = at(b, false), k0 = end ? a.first - 1 : a.first + a.n, bend = sim.bend(th, k0), mx = (p[0] + q[0]) / 2 + bend[0] * 2, my = (p[1] + q[1]) / 2 + bend[1] * 2
+      const on = (u) => [p[0] * (1 - u) ** 2 + 2 * mx * u * (1 - u) + q[0] * u * u, p[1] * (1 - u) ** 2 + 2 * my * u * (1 - u) + q[1] * u * u]
+      let long = 0; for (let u = 0; u < 1; u += 0.05) { const e = on(u), f = on(u + 0.05); long += Math.hypot(f[0] - e[0], f[1] - e[1]) }
+      const c = COLOURS[th.colour], many = Math.max(2, Math.round(long / 15)), go = (this.t * 1.5) % 1
+      for (const pass of [0, 1]) { // little fly stitches, pointing the way it will come undone
+        g.strokeStyle = pass ? rgba(light(c, 0.45), hold * (i ? 0.75 : 1)) : `rgba(18,6,6,${0.7 * hold})`; g.lineWidth = pass ? 2.5 : 5; g.beginPath()
+        for (let j = 0; j < many; j++) { const u = (j + go) / many, e = on(u), f = on(Math.min(1, u + 0.02)), d = Math.hypot(f[0] - e[0], f[1] - e[1]) || 1, x = (f[0] - e[0]) / d, y = (f[1] - e[1]) / d; g.moveTo(e[0] - x * 4 - y * 4.4, e[1] - y * 4 + x * 4.4); g.lineTo(e[0] + x * 2, e[1] + y * 2); g.lineTo(e[0] - x * 4 + y * 4.4, e[1] - y * 4 - x * 4.4) }
+        g.stroke()
+      }
+    }
+  }
+  woman(g, sim, n) { // she sees everything he does
+    const y = sim.L.r2, gone = ['roof', 'goose', 'bridge', 'rays', 'sun'].filter((id) => sim.things[id] && sim.left(id) < 0.6), key = sim.index + gone.join()
+    if (this.lack !== key) { if (gone.length && this.lack && this.lack[0] === key[0]) { this.mourn = this.t + 3.2; this.over = gone.find((id) => !this.lack.includes(id)) } this.lack = key }
+    const sad = this.mourn > this.t && this.over && sim.things[this.over], o = sad && sim.things[this.over], v = sim.view
+    const f = sad ? [this.over === 'roof' ? 356 : o.x * v.z + v.ox, o.y - 26] : sim.finger || (this.hintAt ? this.hintAt : [206, y + 40]), tx = clamp((f[0] - 356) / 200, -1, 1), ty = clamp((f[1] - (y - 70)) / 260, -1, 1)
+    this.look[0] += (tx - this.look[0]) * 0.12; this.look[1] += (ty - this.look[1]) * 0.12
+    const near = Math.max(0, ...sim.units.filter((u) => sim.reaches(u)).map((u) => u.place)), sorry = gone.length > 0
+    const fear = sim.lost ? 0 : clamp((near - 2) / 3, 0, 1) * (1 - this.glad); this.fear = (this.fear || 0) + (fear - (this.fear || 0)) * 0.06
+    const lx = this.look[0] * 3.4, ly = this.look[1] * 2 - this.glad * 1.5 + this.fear * 9, cx = 356, s = (c, a, b, d, e, lift = 0.5, w = 3) => n.stitch(c, 0.5, cx + a, y + b, cx + d, y + e, lift, w)
+    const dark = sim.things.light && sim.left('light') < 0.4 ? -1.6 : 0, hood = [6.5, 9, 10.6, 11.4, 11.6, 11.4, 10.8, 9.6, 8], face = [5.4, 7, 7.6, 7.4, 6.4, 4.4]
+    for (let i = 0; i < 6; i++) n.under(cx - 12 - i + lx * 0.4, y - 63 + i * 2.6, cx + 12 + i + lx * 0.4, y - 63 + i * 2.6)
+    for (let i = 0; i < 6; i++) s('mblue', -11 - i + lx * 0.4, -63 + i * 2.6, 11 + i + lx * 0.4, -63 + i * 2.6, 2 + dark)
+    hood.forEach((w, i) => n.under(cx - w + lx, y - 86 + i * 2.6 + ly, cx + w + lx, y - 86 + i * 2.6 + ly))
+    hood.forEach((w, i) => s('mred', -w + lx, -86 + i * 2.6 + ly, w + lx, -86 + i * 2.6 + ly, 2.4 + dark, 3.4))
+    face.forEach((w, i) => n.under(cx - w + lx * 1.35, y - 80 + i * 2.6 + ly, cx + w + lx * 1.35, y - 80 + i * 2.6 + ly, 4))
+    face.forEach((w, i) => s('skin', -w + lx * 1.35, -80 + i * 2.6 + ly, w + lx * 1.35, -80 + i * 2.6 + ly, 2 + dark, 3.7))
+    const ex = lx * 1.9, ey = -75.4 + ly * 1.5
+    for (const q of [-3.4, 3.4]) { n.lay(ROW.dark, 3, cx + q - 0.9 + ex, y + ey, cx + q + 0.9 + ex, y + ey, 3.4, 0.4) }
+    const mx = cx + lx * 1.35, my = y - 69 + ly, grim = sorry || this.fear > 0.3 || sim.lost
+    for (const q of [-1, 1]) { const u = cx + ex + q * 3.6, v = y + ey - 3.6; n.lay(ROW.dark, 3, u - 2, v - (grim ? q * 1.2 : 0), u + 2, v + (grim ? q * 1.2 : 0), 1.7, 0.2) } // her brows
+    if (grim) { n.lay(ROW.mred, 1, mx - 2.6, my + 1.2, mx, my - 0.5, 1.9, 0.2); n.lay(ROW.mred, 1, mx, my - 0.5, mx + 2.6, my + 1.2, 1.9, 0.2) } else { n.lay(ROW.mred, 1, mx - 2.6, my - 0.7, mx, my + 0.6, 1.9, 0.2); n.lay(ROW.mred, 1, mx, my + 0.6, mx + 2.6, my - 0.7, 1.9, 0.2) }
+    if (this.fear > 0.2 && !sad) for (const q of [-1, 1]) for (let i = 0; i < 2; i++) { n.under(cx + q * 14 - 3, y - 50.5 + i * 2.6, cx + q * 14 + 3, y - 50.5 + i * 2.6, 4.4); s('skin', q * 14 - 3, -50.5 + i * 2.6, q * 14 + 3, -50.5 + i * 2.6, 1) } // hands on the sill
+    if (sad) { // her hands go up to her face
+      for (const q of [-1, 1]) { for (let i = 0; i < 4; i++) { n.under(cx + q * (16 - i * 1.6) - 2.4, y - 52 - i * 4.6, cx + q * (16 - i * 1.6) + 2.4, y - 52 - i * 4.6, 5); s('mblue', q * (16 - i * 1.6) - 2.4, -52 - i * 4.6, q * (16 - i * 1.6) + 2.4, -52 - i * 4.6, 2, 4.6) } n.under(cx + q * 10.5 + lx - 2, y - 71, cx + q * 10.5 + lx + 2, y - 71, 6); s('skin', q * 10.5 + lx - 2, -71, q * 10.5 + lx + 2, -71, 1.4, 5) }
+      n.lay(ROW.dark, 3, mx - 0.8, my + 0.6, mx + 0.8, my + 0.6, 4.2, 0.5)
+    }
+    if (this.glad > 0.2 && !sorry) { const h = Math.sin(this.t * 11) * 3 * this.glad; for (let i = 0; i < 3; i++) s('mblue', -11 - i * 0.6, -58 - i * 4 * this.glad, -14 - i * 1.4 + h * 0.3 * i, -61 - i * 4.6 * this.glad); s('skin', -16 + h, -73 * this.glad - 60 * (1 - this.glad), -18 + h * 1.5, -78 * this.glad - 60 * (1 - this.glad), 1.5, 4) }
+    if (this.flag > 0) { // a white cloth over the roof, and a small sigh
+      const w = Math.floor(17 * this.flag), top = y - 196, x = 326, many = 5 + Math.min(7, w)
+      for (let i = 0; i < many; i++) n.under(x, y - 138 - i * 5, x, y - 143 - i * 5, 5)
+      for (let i = 0; i < many; i++) n.stitch('stone', 0.5, x, y - 138 - i * 5, x, y - 143 - i * 5, 1.5, 3.2)
+      const at = (i) => Math.sin(this.t * 3.4 - i * 0.42) * (0.4 + i * 0.16)
+      for (const pass of [0, 1]) for (let i = 0; i < w; i++) for (let r = 0; r < 3; r++) { const u = x - 3 - i * 2.6, v = top + r * 11 + at(i); if (pass) n.stitch('pale', 0.5, u, v, u, v + 10.6, 2.4); else n.under(u, v, u, v + 10.6) }
+      const t = this.sigh || 0, sighs = along([[-15, -68], [-24, -74], [-34, -73], [-40, -80], [-35, -87], [-28, -84], [-30, -78]], { long: 4.4 })
+      const shown = sighs.slice(0, Math.floor(sighs.length * Math.min(1, t / 0.8)))
+      for (const pass of [0, 1]) shown.forEach(([a, b]) => { if (pass) s('pale', a[0], a[1], b[0], b[1], 2.6, 2.8); else n.under(cx + a[0], y + a[1], cx + b[0], y + b[1], 4.4) })
+    }
+    n.done()
+  }
+
+  cord(g, pts, colour, wide, lit = 0.25) { // a thread in the air; its twist is fixed to the end he holds
+    const c = COLOURS[colour], path = () => { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); if (pts.length === 2) g.lineTo(pts[1][0], pts[1][1]); else { for (let i = 1; i < pts.length - 1; i++) g.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2); g.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]) } }
+    g.lineCap = 'round'; g.lineJoin = 'round'
+    g.strokeStyle = 'rgba(28,10,12,.8)'; g.lineWidth = wide + 1.9; path(); g.stroke()
+    g.strokeStyle = rgba(light(c, lit), 1); g.lineWidth = wide; path(); g.stroke()
+    g.setLineDash([2.6, 3]); g.lineCap = 'butt'; g.strokeStyle = rgba(light(c, lit + 0.32), 0.85); g.lineWidth = wide * 0.62; path(); g.stroke(); g.setLineDash([]); g.lineCap = 'round'
+  }
+  threads(g, sim, extra, shift) {
+    const v = sim.view, z = v.z, k = this.k, sx = (p) => [p[0] * z + v.ox + shift, p[1] * z + v.oy]
+    g.setTransform(k, 0, 0, k, 0, 0)
+    const p = sim.pull
+    if (!sim.resew && !sim.lost) for (const l of sim.loose()) { // loose ends stir a little
+      const a = sx(l.a), b = sx(l.tip), mine = p && p.t === l.t, dim = p && !mine
+      const w = Math.sin(this.t * 1.9 + l.t * 2.1 + l.end) * (2.4 + this.wake * 7) + Math.sin(this.t * 5.3 + l.t) * (0.7 + this.wake * 3), n = [-(b[1] - a[1]) / 30, (b[0] - a[0]) / 30]
+      g.globalAlpha = dim ? 0.35 : 1
+      this.end(g, [a, [a[0] + (b[0] - a[0]) * 0.35 + n[0] * w * 0.5 + 3, a[1] + (b[1] - a[1]) * 0.35 + n[1] * w * 0.5], [a[0] + (b[0] - a[0]) * 0.75 - n[0] * w * 0.6 - 3, a[1] + (b[1] - a[1]) * 0.75 - n[1] * w * 0.6], [b[0] + n[0] * w, b[1] + n[1] * w]], sim.threads[l.t].colour, z)
+      g.globalAlpha = 1
+    }
+    for (const f of this.falls) this.cord(g, f.pts.map((q) => [q.x, q.y]), f.colour, 2.7 * Math.min(1.25, Math.sqrt(z)))
+    this.lineFrom = null
+    if (!p) { if (sim.needle && !sim.lost) this.needleAt(g, sim); return }
+    const colour = sim.threads[p.t].colour, a = sim.exit(p.t, p.end), wide = 2.9 * Math.min(1.35, Math.sqrt(z))
+    this.lineColour = colour
+    this.handShadow(g, k)
+    if (this.rope) this.cord(g, this.rope.map((q, i) => (i ? [q.x, q.y] : [p.x, p.y])), colour, wide)
+    if (a) {
+      const A = sx(a); this.lineFrom = A
+      if (p.on) { // taut, from the cloth to his thumb; it hums when a stitch gives
+        const d = Math.hypot(p.x - A[0], p.y - A[1]) || 1, nx = -(p.y - A[1]) / d, ny = (p.x - A[0]) / d, s = Math.sin(this.t * 130) * this.pluck * Math.min(3.2, d / 40)
+        this.cord(g, [[p.x, p.y], [(p.x * 2 + A[0]) / 3 + nx * s, (p.y * 2 + A[1]) / 3 + ny * s], [(p.x + A[0] * 2) / 3 - nx * s * 0.8, (p.y + A[1] * 2) / 3 - ny * s * 0.8], A], colour, wide, 0.32)
+      } else { // held, not pulled: it hangs slack between the cloth and the thumb
+        const d = Math.hypot(p.x - A[0], p.y - A[1]), sag = Math.max(0, 26 * z - d) * 0.7
+        this.end(g, [A, [A[0] + (p.x - A[0]) * 0.3, A[1] + (p.y - A[1]) * 0.3 + sag], [A[0] + (p.x - A[0]) * 0.75, A[1] + (p.y - A[1]) * 0.75 + sag], [p.x, p.y], [p.x + 3, p.y + 12]], colour, z)
+      }
+      g.fillStyle = 'rgba(24,8,8,.75)'; g.beginPath(); g.ellipse(A[0], A[1], 2.7, 2.2, 0, 0, 7); g.fill()
+    }
+  }
+  end(g, pts, colour, z) {
+    const wide = 2.8 * Math.min(1.45, z * 0.94 + 0.06), l = pts[pts.length - 1], m = pts[pts.length - 2], d = Math.hypot(l[0] - m[0], l[1] - m[1]) || 1, x = (l[0] - m[0]) / d, y = (l[1] - m[1]) / d, c = COLOURS[colour]
+    g.strokeStyle = rgba(light(c, 0.3), 1); g.lineWidth = 1.2; g.lineCap = 'round'
+    for (const s of [-0.55, 0, 0.55]) { g.beginPath(); g.moveTo(l[0], l[1]); g.lineTo(l[0] + (x - y * s) * 6, l[1] + (y + x * s) * 6); g.stroke() }
+    this.cord(g, pts, colour, wide, 0.3)
+  }
+  handShadow(g, k) {
+    if (!this.shadow) this.shadow = this.makeShadow()
+    const f = this.hand
+    g.globalAlpha = 0.34; g.drawImage(this.shadow, f[0] - 22, f[1] - 25, 176, 176); g.globalAlpha = 1
+  }
+  drawPile(g, sim) { // what he has pulled out lies on the table in loops
+    const k = this.k
+    if (!this.pileKept) { this.pileKept = canvas(C.W * k, 190 * k); this.pileKept.g.scale(k, k); this.laid = 0 }
+    const c = this.pileKept.g
+    for (; this.laid < this.pile.length; this.laid++) {
+      const i = this.laid, rand = rng(i * 97 + 13), spread = Math.min(1, 0.42 + i / 60), x = 238 + (rand() - 0.5) * 190 * spread, y = 150 - Math.max(0, 1 - Math.abs(x - 238) / 95) * Math.min(62, i * 0.62) + (rand() - 0.5) * 15, w = 20 + rand() * 20, h = 6 + rand() * 7, turn = (rand() - 0.5) * 0.7, pts = []
+      for (let q = 0; q <= 13; q++) { const a = q * 0.62 + rand() * 0.14; pts.push([x + Math.cos(a) * w * (1 - q * 0.022) * Math.cos(turn) - Math.sin(a) * h * Math.sin(turn), y + Math.cos(a) * w * Math.sin(turn) + Math.sin(a) * h]) }
+      this.cord(c, pts, this.pile[i].colour, 2.5, 0.12)
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this.pileKept, 0, Math.round((this.H - 190) * k)); g.setTransform(k, 0, 0, k, 0, 0)
+    if (!sim.pull) this.handShadow(g, k)
+  }
+  lights(g) {
+    const k = this.k, t = this.t, f = 0.93 + 0.045 * Math.sin(t * 7.3) * Math.sin(t * 2.1) + 0.025 * Math.sin(t * 13.7)
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = f; g.drawImage(this.night, 0, 0, this.el.width, this.el.height); g.globalAlpha = 1
+    g.setTransform(k, 0, 0, k, 0, 0)
+    const x = 50.5, y = this.H - 170 + 50, s = Math.sin(t * 5.1) * 1.3 + Math.sin(t * 8.7) * 0.7, h = 27 + Math.sin(t * 9.3) * 2 + Math.sin(t * 3.7) * 1.6
+    if (!this.glow) { this.glow = canvas(128, 128); const q = this.glow.g, r = q.createRadialGradient(64, 64, 2, 64, 64, 64); r.addColorStop(0, 'rgba(255,214,130,.62)'); r.addColorStop(0.25, 'rgba(255,180,80,.22)'); r.addColorStop(1, 'rgba(255,150,50,0)'); q.fillStyle = r; q.fillRect(0, 0, 128, 128) }
+    g.globalAlpha = f; g.drawImage(this.glow, x - 105, y - 118, 210, 210); g.globalAlpha = 1
+    const flame = (w, l, c) => { g.fillStyle = c; g.beginPath(); g.moveTo(x, y + 2); g.bezierCurveTo(x - w, y - 3, x - w * 0.7 + s * 0.4, y - l * 0.55, x + s, y - l); g.bezierCurveTo(x + w * 0.8 + s * 0.4, y - l * 0.5, x + w, y - 3, x, y + 2); g.fill() }
+    flame(7.4, h, 'rgba(255,170,62,.9)'); flame(5, h * 0.74, 'rgba(255,226,140,.96)'); flame(2.5, h * 0.36, 'rgba(255,250,225,.95)')
+  }
+  hint(g, sim) { // a finger that does it
+    const h = sim.hint
+    this.demo = undefined; this.demoA = 0; this.hintAt = null
+    if (!h) { this.hintT = 0; return }
+    if (h.kind === 'tap') { const t = this.hintT % 1.5, press = smooth((t - 0.4) / 0.14) - smooth((t - 0.75) / 0.16); this.pointer(g, h.x, h.y + (1 - press) * 13, press, Math.min(1, this.hintT * 3)); return } // touch: it is sewn up again
+    if (h.kind === 'sew') { // draw across his way
+      const t = this.hintT % 2.8, press = smooth((t - 0.35) / 0.15) - smooth((t - 2.1) / 0.15), y = h.y - 84 + 80 * smooth((t - 0.6) / 1.2)
+      this.pointer(g, h.x, y + (1 - press) * 12, press, smooth(t / 0.3) - smooth((t - 2.3) / 0.35)); return
+    }
+    const l = sim.loose().find((q) => q.t === h.t && q.end === h.end), v = sim.view
+    if (!l) return
+    const x = l.tip[0] * v.z + v.ox, y = l.tip[1] * v.z + v.oy, T = h.kind === 'pull' ? 2.9 : 3.4, t = this.hintT % T
+    let px = x, py = y, press = 0, a = 1
+    if (h.kind === 'pull') { // take it, pull, once more, let go
+      press = smooth((t - 0.35) / 0.15) - smooth((t - 2.35) / 0.15); a = smooth(t / 0.3) - smooth((t - 2.5) / 0.35)
+      const go = 150 * smooth((t - 0.55) / 0.7) - 70 * smooth((t - 1.3) / 0.35) + 90 * smooth((t - 1.65) / 0.6)
+      py = y + go + (1 - press) * 12; px = x + go * 0.16
+      if (press > 0.5 && go > 3) { g.setTransform(this.k, 0, 0, this.k, 0, 0); g.globalAlpha = 0.55 * a; this.cord(g, [[px, py], [l.a[0] * v.z + v.ox, l.a[1] * v.z + v.oy]], sim.threads[h.t].colour, 2.4); g.globalAlpha = 1 }
+    } else { // only touch it, and see
+      press = smooth((t - 0.45) / 0.15) - smooth((t - 2.75) / 0.15); a = smooth(t / 0.3) - smooth((t - 2.95) / 0.35)
+      py = y + (1 - press) * 14; this.demo = h.t; this.demoEnd = h.end; this.demoA = press * 0.95
+    }
+    this.hintAt = [px, py]
+    this.pointer(g, px, py, press, a)
+  }
+  pointer(g, x, y, press, a) {
+    const k = this.k
+    if (!this.hintHand) {
+      const c = (this.hintHand = canvas(240, 300)), q = c.g
+      q.scale(3, 3); q.lineJoin = q.lineCap = 'round'
+      const hand = () => { q.beginPath(); q.moveTo(17, 12); q.bezierCurveTo(17, 3, 29, 3, 29, 12); q.lineTo(29, 38); q.bezierCurveTo(31, 33, 41, 34, 41, 41); q.bezierCurveTo(44, 37, 52, 39, 52, 46); q.bezierCurveTo(55, 43, 62, 45, 62, 52); q.lineTo(61, 70); q.bezierCurveTo(60, 82, 54, 84, 53, 94); q.lineTo(27, 94); q.bezierCurveTo(26, 82, 14, 74, 8, 60); q.bezierCurveTo(4, 50, 11, 46, 17, 53); q.closePath() }
+      q.shadowColor = 'rgba(20,6,10,.55)'; q.shadowBlur = 14; q.shadowOffsetY = 9; q.fillStyle = 'rgba(247,232,200,.96)'; hand(); q.fill(); q.shadowColor = 'transparent'
+      q.strokeStyle = '#3a2018'; q.lineWidth = 2.4; hand(); q.stroke()
+      q.lineWidth = 1.6; for (const [u, w] of [[41, 43], [52, 48]]) { q.beginPath(); q.moveTo(u, w); q.lineTo(u - 0.5, w + 13); q.stroke() }
+    }
+    g.setTransform(k, 0, 0, k, 0, 0); g.globalAlpha = a * press; g.strokeStyle = 'rgba(255,238,200,.9)'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 15 - press * 2, 0, 7); g.stroke()
+    g.globalAlpha = a; const s = 0.86 - press * 0.06; g.drawImage(this.hintHand, x - 23 * s, y - 6 * s, 80 * s, 100 * s); g.globalAlpha = 1
+  }
+  mark(g) { // the way to the pause page: two small stitches in the corner
+    const n = this.needle.on(g, this.k)
+    for (const x of [371, 378]) { n.under(x, 19, x, 32, 4.6); n.stitch('pale', 0.5, x, 19, x, 32, -0.5, 3) }
+    n.done()
+  }
+}
+
+// ---- sound.js
+// Everything that can be heard, made here. If any of it fails, the game goes on in silence.
+function samples(rate) {
+  const make = (seconds, f) => { const d = new Float32Array(Math.round(seconds * rate)); f(d); return d }, out = { ticks: [] }
+  for (let v = 0; v < 5; v++) out.ticks.push(make(0.07, (d) => { // a thread slips through a hole and gives
+    const rand = rng(40 + v); let lp = 0, bp = 0, lo = 0
+    for (let i = 0; i < d.length; i++) {
+      const t = i / rate, n = rand() * 2 - 1, f = 2 * Math.sin((Math.PI * (2300 + v * 170)) / rate)
+      lo += f * bp; const hi = n - lo - 0.55 * bp; bp += f * hi
+      lp += (n - lp) * 0.3
+      const snap = Math.exp(-t * 230) * Math.min(1, t * 6000), body = Math.exp(-t * 75) * Math.min(1, t * 2500)
+      d[i] = bp * snap * 0.34 + lp * snap * 0.24 + Math.sin(6.2832 * (560 + v * 14) * t + 1.4 * Math.exp(-t * 90)) * body * 0.2 + Math.sin(6.2832 * 1130 * t) * body * snap * 0.12
+    }
+  }))
+  out.cloth = make(1.6, (d) => { // linen that is rubbed
+    const rand = rng(90); let a = 0, b = 0
+    for (let i = 0; i < d.length; i++) { const n = rand() * 2 - 1; a += (n - a) * 0.42; b += (a - b) * 0.05; const t = i / rate, grain = 0.6 + 0.4 * Math.sin(t * 6.2832 * 17.5) * Math.sin(t * 6.2832 * 5.625); d[i] = (a - b) * 0.5 * grain * Math.min(1, Math.min(i, d.length - i) / 900 + 0.5) }
+  })
+  out.drum = make(0.6, (d) => { // far away; the upper tones are what a phone can play
+    const rand = rng(91); let l = 0
+    for (let i = 0; i < d.length; i++) { const t = i / rate; l += (rand() * 2 - 1 - l) * 0.06; d[i] = Math.sin(6.2832 * (62 * t + 2.2 * (1 - Math.exp(-t * 26)))) * Math.exp(-t * 9) * Math.min(1, t * 500) * 0.5 + (Math.sin(6.2832 * (148 * t + 1.6 * (1 - Math.exp(-t * 30)))) * Math.exp(-t * 15) * 0.3 + Math.sin(6.2832 * 231 * t) * Math.exp(-t * 22) * 0.14) * Math.min(1, t * 500) + l * Math.exp(-t * 38) * 0.8 }
+  })
+  out.free = make(0.5, (d) => { // the end slips out and the thread falls
+    const rand = rng(92); let l = 0
+    for (let i = 0; i < d.length; i++) { const t = i / rate, env = Math.min(1, t * 60) * Math.exp(-t * 8); l += (rand() * 2 - 1 - l) * (0.34 * Math.exp(-t * 5) + 0.03); d[i] = l * env * 0.75 + Math.sin(6.2832 * 392 * t) * Math.exp(-t * 26) * Math.min(1, t * 900) * 0.2 }
+  })
+  out.sigh = make(1.1, (d) => { const rand = rng(93); let l = 0, m = 0; for (let i = 0; i < d.length; i++) { const t = i / rate, u = t / 1.1; l += (rand() * 2 - 1 - l) * (0.2 - 0.14 * u); m += (l - m) * 0.03; d[i] = (l - m) * Math.sin(Math.PI * Math.pow(u, 0.6)) * 0.55 } })
+  out.crackle = make(0.05, (d) => { const rand = rng(94); let l = 0; for (let i = 0; i < d.length; i++) { const t = i / rate; l += (rand() * 2 - 1 - l) * 0.7; d[i] = l * Math.exp(-t * 180) * 0.5 } })
+  return out
+}
+
+class Sound {
+  constructor(on) { this.on = on; this.last = 0; this.next = 0 }
+  wake() { // only from a finger that lifts
+    try {
+      if (!this.ctx) {
+        const A = window.AudioContext || window.webkitAudioContext
+        if (!A) return
+        const c = (this.ctx = new A({ latencyHint: 'interactive' })), raw = samples(c.sampleRate)
+        this.buf = {}
+        const load = (d) => { const b = c.createBuffer(1, d.length, c.sampleRate); b.getChannelData(0).set(d); return b }
+        for (const k in raw) this.buf[k] = Array.isArray(raw[k]) ? raw[k].map(load) : load(raw[k])
+        this.out = c.createGain(); this.out.gain.value = this.on ? 0.9 : 0
+        const press = c.createDynamicsCompressor(); press.threshold.value = -14; press.ratio.value = 4
+        this.out.connect(press); press.connect(c.destination)
+        // the cloth is always there and only gets louder
+        const s = c.createBufferSource(); s.buffer = this.buf.cloth; s.loop = true
+        this.clothGain = c.createGain(); this.clothGain.gain.value = 0; this.clothTone = c.createBiquadFilter(); this.clothTone.type = 'lowpass'; this.clothTone.frequency.value = 2400
+        s.connect(this.clothTone); this.clothTone.connect(this.clothGain); this.clothGain.connect(this.out); s.start()
+      }
+      if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {})
+    } catch { this.ctx = null }
+  }
+  set(on) { this.on = on; try { if (this.out) this.out.gain.setTargetAtTime(on ? 0.9 : 0, this.ctx.currentTime, 0.02) } catch { /* silence */ } }
+  play(buf, gain, rate = 1, pan = 0, wait = 0) {
+    const c = this.ctx, s = c.createBufferSource(), g = c.createGain()
+    s.buffer = buf; s.playbackRate.value = rate; g.gain.value = gain; s.connect(g)
+    if (pan && c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = pan; g.connect(p); p.connect(this.out) } else g.connect(this.out)
+    s.start(c.currentTime + wait)
+  }
+  hear(e) {
+    if (!this.ctx || !this.on || this.ctx.state !== 'running') return
+    try {
+      const b = this.buf, now = this.ctx.currentTime
+      if (e.type === 'stitch') {
+        const gap = now - this.last
+        this.rub(0.1)
+        if (gap < 0.011) return
+        this.last = now
+        this.n = ((this.n || 0) + 1) % 5
+        this.play(b.ticks[this.n], Math.min(1.5, 0.85 + gap * 5), 1.24 - 0.42 * e.k + (Math.random() - 0.5) * 0.05, Math.max(-0.5, Math.min(0.5, (e.at[0] - 206) / 420)))
+      } else if (e.type === 'sew') { if (now - this.last > 0.03) { this.last = now; this.play(b.ticks[(this.n = ((this.n || 0) + 1) % 5)], 0.3, 0.72); this.rub(0.08) } }
+      else if (e.type === 'run') this.rub(0.34, 1100)
+      else if (e.type === 'through') this.play(b.free, 0.3, 0.8)
+      else if (e.type === 'hold') this.play(b.cloth, 0.05, 1.4)
+      else if (e.type === 'free') this.play(b.free, 0.7)
+      else if (e.type === 'advance') { this.play(b.drum, 0.34); this.play(b.drum, 0.22, 0.94, 0, 0.27); for (let i = 0; i < 9; i++) this.play(b.ticks[i % 5], 0.045, 0.62, 0, 0.06 + i * 0.07) }
+      else if (e.type === 'hoof') { this.play(b.drum, 0.12, 1.9); this.play(b.drum, 0.09, 1.7, 0, 0.13) }
+      else if (e.type === 'lost') this.play(b.sigh, 0.55)
+      else if (e.type === 'resew') { for (let i = 0; i < 26; i++) this.play(b.ticks[i % 5], 0.12, 0.8 + i * 0.016, 0, i * 0.032) }
+      else if (e.type === 'leave') { this.rub(0.3, 900, 0.5) }
+    } catch { /* silence */ }
+  }
+  rub(gain, tone = 2400, tail = 0.05) {
+    const g = this.clothGain.gain, now = this.ctx.currentTime
+    g.cancelScheduledValues(now); g.setTargetAtTime(gain, now, 0.012); g.setTargetAtTime(0, now + 0.05 + tail, 0.05 + tail)
+    this.clothTone.frequency.setTargetAtTime(tone, now, 0.03)
+  }
+  idle(dt) { // the candle
+    if (!this.ctx || !this.on || this.ctx.state !== 'running') return
+    this.next -= dt
+    if (this.next > 0) return
+    this.next = 0.25 + Math.random() ** 2 * 3.2
+    try { for (let i = 0, n = 1 + ((Math.random() * 3) | 0); i < n; i++) this.play(this.buf.crackle, 0.05 + Math.random() * 0.07, 0.6 + Math.random() * 0.9, -0.55, i * (0.02 + Math.random() * 0.07)) } catch { /* silence */ }
+  }
+}
+
+// ---- main.js
+const el = document.getElementById('cloth'), page = document.getElementById('pause')
+const keep = { get(k) { try { return JSON.parse(localStorage.getItem('loosethread.' + k)) } catch { return null } }, set(k, v) { try { localStorage.setItem('loosethread.' + k, JSON.stringify(v)) } catch { /* it plays on without */ } } }
+const set = { sound: true, buzz: true, ...keep.get('set') }
+const version = new URLSearchParams(location.search).get('version') === 'b' ? 'b' : 'a'
+const pic = new Picture(el), sound = new Sound(set.sound)
+let sim, scale = 1, left = 0, H = 839
+
+function measure() {
+  const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight)
+  H = clamp((h / w) * C.W, C.H_MIN, C.H_MAX)
+  scale = Math.min(w / C.W, h / H)
+  if (w / h < C.W / C.H_MAX) H = C.H_MAX
+  left = (w - C.W * scale) / 2
+  el.style.width = C.W * scale + 'px'; el.style.height = H * scale + 'px'; el.style.left = left + 'px'; el.style.top = (h - H * scale) / 2 + 'px'
+  pic.size(H, scale * Math.min(2, devicePixelRatio || 1))
+}
+function begin(save) {
+  sim = new Sim({ H, version, save }); pic.fillPile(sim); pic.scarred = 0; pic.key = ''; pic.hallKept = null
+}
+const save = () => keep.set(version, sim.store())
+measure()
+begin(keep.get(version))
+addEventListener('resize', () => { measure(); sim.resize(H); pic.key = '' })
+
+// ---- one thumb
+let finger = null, others = false
+const down = new Set(), box = () => el.getBoundingClientRect()
+let area = null
+const at = (e) => { const b = area || (area = box()); return [(e.clientX - b.left) / scale, (e.clientY - b.top) / scale] }
+const corner = ([x, y]) => x > 344 && y < 58
+let inCorner = false, quiet = 0
+function heard() { for (const e of sim.events) { pic.hear(e, sim); sound.hear(e); feel(e); if (['stop', 'ready', 'lost', 'won', 'hall', 'resew'].includes(e.type)) save() } sim.events.length = 0 }
+let buzzed = 0
+function feel(e) {
+  if (!set.buzz || !navigator.vibrate) return
+  const now = performance.now()
+  if (e.type === 'stitch' && now - buzzed > 34) { buzzed = now; navigator.vibrate(e.speed < 12 ? 7 : 5) } else if (e.type === 'free' || e.type === 'through') { buzzed = now + 60; navigator.vibrate(16) } else if (e.type === 'advance') navigator.vibrate([10, 190, 8])
+}
+el.addEventListener('pointerdown', (e) => {
+  e.preventDefault()
+  if (e.pointerType === 'mouse' && e.button) return
+  area = box(); down.add(e.pointerId)
+  if (down.size > 1) { others = true; if (finger !== null) { finger = null; inCorner = false; sim.cancel(); heard() } return }
+  if (others) return
+  finger = e.pointerId
+  try { el.setPointerCapture(e.pointerId) } catch { /* a finger that is gone already */ }
+  const p = at(e)
+  inCorner = corner(p) || (sim.scene === 'hall' && sim.hall > HALL_DONE + 3 && performance.now() - quiet > 1000) // at the very end any fresh touch opens the page
+  quiet = performance.now()
+  if (!inCorner) { sim.down(...p); heard() }
+})
+el.addEventListener('pointermove', (e) => { if (e.pointerId === finger && !inCorner) { sim.move(...at(e)); heard() } })
+function lifted(e, taken) {
+  down.delete(e.pointerId)
+  quiet = performance.now()
+  if (!taken) sound.wake()
+  if (e.pointerId === finger) {
+    finger = null
+    if (inCorner) { inCorner = false; if (!taken && (corner(at(e)) || sim.scene === 'hall')) pause(true) } else { if (taken) sim.cancel(); else sim.up(...at(e)); heard() }
+  }
+  if (!down.size) others = false
+}
+el.addEventListener('pointerup', (e) => lifted(e, false))
+el.addEventListener('pointercancel', (e) => lifted(e, true))
+el.addEventListener('lostpointercapture', (e) => { if (down.has(e.pointerId)) lifted(e, true) })
+const away = () => { down.clear(); others = false; finger = null; inCorner = false; sim.cancel(); heard(); save() }
+document.addEventListener('visibilitychange', () => { if (document.hidden) { away(); if (sound.ctx) sound.ctx.suspend?.().catch(() => {}) } else if (sound.ctx) sound.ctx.resume?.().catch(() => {}) })
+addEventListener('blur', away)
+addEventListener('pagehide', away)
+for (const t of ['contextmenu', 'selectstart', 'gesturestart', 'dragstart']) addEventListener(t, (e) => e.preventDefault())
+addEventListener('touchmove', (e) => { if (!page.contains(e.target)) e.preventDefault() }, { passive: false })
+
+// ---- the pause page
+let paused = false, sure = false, fresh = false // fresh: a touch has begun on the page itself, not on the game before it
+let shown = 0
+page.addEventListener('pointerdown', () => { fresh = performance.now() - shown > 400 }) // and not in the same breath that opened it
+el.addEventListener('touchend', (e) => { if (e.cancelable) e.preventDefault() }, { passive: false })
+const row = (id) => document.getElementById(id)
+function words() {
+  row('again').textContent = sure ? 'Begin again: tap once more' : 'Begin again'
+  row('sound').textContent = 'Sound: ' + (set.sound ? 'on' : 'off')
+  row('buzz').textContent = 'Vibration: ' + (set.buzz ? 'on' : 'off')
+  row('other').textContent = version === 'a' ? 'Second version: you can also sew a hedge' : 'First version: you only unpick'
+}
+function pause(on) { paused = on; fresh = false; shown = performance.now(); sure = false; if (on) { sim.cancel(); heard(); save() } page.hidden = !on; words(); last = 0 }
+const tap = (id, f) => row(id).addEventListener('click', (e) => { if (!fresh && e.detail) return; sound.wake(); if (id !== 'again') sure = false; f(); words() })
+tap('on', () => pause(false))
+tap('again', () => { if (!sure) { sure = true; return } const s = new Sim({ H, version }); s.opened = true; s.enter(1); begin(s.store()); save(); pause(false) })
+tap('opening', () => { if (sim.scene === 'hall') { const d = sim.done; sim.enter(3); sim.done = d } sim.openAgain(); pic.fillPile(sim); pic.key = ''; pause(false) })
+tap('sound', () => { set.sound = !set.sound; sound.set(set.sound); keep.set('set', set) })
+tap('buzz', () => { set.buzz = !set.buzz; keep.set('set', set); if (set.buzz) navigator.vibrate?.(12) })
+tap('other', () => { save(); const u = new URL(location.href); if (version === 'a') u.searchParams.set('version', 'b'); else u.searchParams.delete('version'); location.replace(u) })
+
+// ---- rules at a fixed rate, pictures as often as the screen wants them
+let last = 0, rest = 0
+function tick(now) {
+  requestAnimationFrame(tick)
+  if (paused) return
+  const dt = last ? Math.min(0.1, (now - last) / 1000) : 0
+  last = now; rest += dt
+  while (rest >= C.STEP) { rest -= C.STEP; sim.step(); pic.step(C.STEP, sim) }
+  if (sim.events.length) heard()
+  sound.idle(dt)
+  pic.frame(sim, rest)
+}
+requestAnimationFrame(tick)
+window.__game = { get sim() { return sim }, pic, sound, set, get scale() { return scale }, get left() { return left } } // for the checks to look at, never to play with
+
+})()
+</script>
+</body>
+</html>
