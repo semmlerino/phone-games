@@ -1,6 +1,6 @@
 # Phone games
 
-Eight small browser games that install on an Android phone and play without internet: https://semmlerino.github.io/phone-games/
+Nine small browser games that install on an Android phone and play without internet: https://semmlerino.github.io/phone-games/
 
 - **A Light for Moth**: a five-minute story, held upright.
 - **Draw the Line**: draw railway track with a finger, held sideways.
@@ -10,6 +10,7 @@ Eight small browser games that install on an Android phone and play without inte
 - **Tethered Orbit**: a fighter on a line round a walking core, played with one thumb, held sideways.
 - **The Load-Bearing Friend**: an old ram tells how he carried a knight, played with one thumb, held sideways.
 - **Follow Me**: a light on a moor at night, and whoever sees it walks towards it, played with one thumb, held upright.
+- **A Thumb of Night**: a harbour street where it is night only under the thumb, held upright.
 
 Open the page in Chrome, choose a game, tap **Install**.
 

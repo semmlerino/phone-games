@@ -20,6 +20,8 @@ export const GAMES = [
     started: () => window.__game?.game.mode === 'table' },
   { id: 'follow', name: 'Follow Me', short: 'Follow Me', from: 'FollowMe', page: 'FollowMe.html', color: '#081124', orientation: 'portrait', display: 'fullscreen', line: 'You are the light on a moor at night, and everybody walks straight towards you. Held upright.',
     tap: [206, 560], started: () => window.followMe.sound.ctx?.state === 'running' },
+  { id: 'night', name: 'A Thumb of Night', short: 'Thumb of Night', from: 'ThumbOfNight', page: 'ThumbOfNight.html', color: '#1a1626', orientation: 'portrait', display: 'fullscreen', line: 'It is always four in the afternoon, except under your thumb. Held upright.',
+    tap: [286, 320], started: () => window.__thumb.sound.ctx?.state === 'running' },
 ]
 export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
 export const tapOf = (g) => g.tap || [450, 200]
