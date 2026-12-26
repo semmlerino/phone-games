@@ -21,7 +21,7 @@ body { display: grid; place-items: center; }
 <canvas id="screen" width="480" height="270" aria-label="The Load-Bearing Friend"></canvas>
 <div id="turn">Turn the phone on its side.</div>
 <script>
-// built from src/ by tools/build.mjs, source 72010e07875a
+// built from src/ by tools/build.mjs, source 84cb1753f75a
 'use strict';
 (() => {
 // ---- constants.js
@@ -1039,7 +1039,7 @@ const { rules, runner, TOPS } = $home_js;
 // ex: [bell or cheese, swam or carried, asleep or along, long or short]; null while nobody has objected
 function buildRoad(ex = [null, null, null, null]) {
   let x = 0, y = 0;
-  const spans = [], things = [], cps = [], marks = {}, objections = [], waters = [], keys = [], places = [];
+  const spans = [], things = [], cps = [], marks = {}, objections = [], waters = [], places = [];
   const [what, river, bull, late] = ex;
   const slope = (w, dy, mat = 'grass', more) => { spans.push(Object.assign({ x0: x, x1: x + w, y0: y, y1: y + dy, mat }, more)); x += w; y += dy; };
   const flat = (w, mat) => slope(w, 0, mat);
@@ -1051,7 +1051,6 @@ function buildRoad(ex = [null, null, null, null]) {
   const stack = (w, dy = 0) => { thing({ k: 'stack', x0: x, x1: x + w, y: y + dy, mat: 'rock' }); x += w; };
   const hole = (w, dy = 0) => { cp(250); x += w; y += dy; };
   const place = (n) => places.push([x, n]);
-  const excuse = (k, f) => { const a = x; f(); keys.push([a, x, k]); }; // the ground itself differs here: the painted pieces are kept apart by this name
 
   // n steps across a gap. With the bell they hang over it on ropes and only come down when it rings; below each is a stump, so that nobody falls far.
   // With the cheese there is an old gate at the edge, upright: what rolls into it lays it across.
@@ -1086,7 +1085,7 @@ function buildRoad(ex = [null, null, null, null]) {
     flat(room);
   };
   // the river, wherever it comes across the way
-  const water = (w, holes = []) => excuse(river, () => {
+  const water = (w, holes = []) => {
     cp(260);
     const a = x, top = y + 24, r = { x0: a, x1: a + w, y: top, kind: river || 'ford' };
     waters.push(r);
@@ -1112,7 +1111,7 @@ function buildRoad(ex = [null, null, null, null]) {
       for (let i = 0; i < n; i++) { x = a + 90 + ((w - 90) / n) * i; stack(60); }
       x = a + w;
     }
-  });
+  };
   // a hollow across the way: stones to hop over, unless somebody lies in it
   const hollow = () => {
     cp(260);
@@ -1148,27 +1147,25 @@ function buildRoad(ex = [null, null, null, null]) {
 
   // ---- the last stretch ----
   const END = x + 3060;
-  excuse(late, () => {
-    if (late === 'long') {
-      flat(170); mark('last');
-      cp(160); shade(x - 40, 300, 'tree'); x += 330; flat(180);
-      cp(160); shade(x - 40, 250, 'pine'); x += 270; thing({ k: 'pile', x, y, w: 26, mat: 'wood', cast: true }); shade(x, 240, 'post'); x += 300; flat(200);
-      // a ladder of shadows, up to where no leap would take him
-      cp(180); shade(x - 170, 190, 'post', 46); shade(x - 60, 150, 'tree', 96); flat(30); y -= LEDGE + 20; flat(240);
-      cp(160); shade(x - 40, 210, 'tree'); x += 300; shade(x - 30, 230, 'pine', 24); thing({ k: 'pile', x: x - 30, y: y - 24, w: 26, mat: 'wood', cast: true }); x += 290; flat(200); slope(260, LEDGE - 40);
-    } else if (late === 'short') {
-      // over the roofs: up one side, down the other, a street between
-      const street = y + 150;
-      const house = (w, h, o = {}) => { const top = y; slope(w / 2, -h, 'tile', { roof: 1, street, house: o.n }); if (o.pot) thing({ k: 'pot', x: x + (o.at || 0), y: y + (o.at || 0) * ((2 * h) / w), w: 22, h: 26, mat: 'tile' }); slope(w / 2, h, 'tile', { roof: 1, street }); y = top; };
-      flat(150); mark('last'); cp(150);
-      // a low house between two high ones; from its chimney one is carried up
-      const low = (at) => { const u = x, top = y; x = at - 60; y = top + 74; house(120, 22, { pot: true }); thing({ k: 'smoke', x: at, w: 84, y0: top + 40, y1: top - 150, x0: at - 40, x1: at + 40 }); x = u; y = top; };
-      x += 90; house(190, 40); x += 68; house(170, 36); cp(150); x += 104; y -= 10; house(230, 46); x += 90; house(150, 34);
-      cp(140); low(x + 118); x += 236; house(220, 44); x += 100; y += 12; house(180, 38); x += 96; house(200, 42);
-      cp(140); low(x + 104); low(x + 280); x += 384; house(210, 44); x += 90; house(170, 36);
-      marks.street = [marks.last, x + 40, street];
-    } else flat(600);
-  });
+  if (late === 'long') {
+    flat(170); mark('last');
+    cp(160); shade(x - 40, 300, 'tree'); x += 330; flat(180);
+    cp(160); shade(x - 40, 250, 'pine'); x += 270; thing({ k: 'pile', x, y, w: 26, mat: 'wood', cast: true }); shade(x, 240, 'post'); x += 300; flat(200);
+    // a ladder of shadows, up to where no leap would take him
+    cp(180); shade(x - 170, 190, 'post', 46); shade(x - 60, 150, 'tree', 96); flat(30); y -= LEDGE + 20; flat(240);
+    cp(160); shade(x - 40, 210, 'tree'); x += 300; shade(x - 30, 230, 'pine', 24); thing({ k: 'pile', x: x - 30, y: y - 24, w: 26, mat: 'wood', cast: true }); x += 290; flat(200); slope(260, LEDGE - 40);
+  } else if (late === 'short') {
+    // over the roofs: up one side, down the other, a street between
+    const street = y + 150;
+    const house = (w, h, o = {}) => { const top = y; slope(w / 2, -h, 'tile', { roof: 1, street, house: o.n }); if (o.pot) thing({ k: 'pot', x: x + (o.at || 0), y: y + (o.at || 0) * ((2 * h) / w), w: 22, h: 26, mat: 'tile' }); slope(w / 2, h, 'tile', { roof: 1, street }); y = top; };
+    flat(150); mark('last'); cp(150);
+    // a low house between two high ones; from its chimney one is carried up
+    const low = (at) => { const u = x, top = y; x = at - 60; y = top + 74; house(120, 22, { pot: true }); thing({ k: 'smoke', x: at, w: 84, y0: top + 40, y1: top - 150, x0: at - 40, x1: at + 40 }); x = u; y = top; };
+    x += 90; house(190, 40); x += 68; house(170, 36); cp(150); x += 104; y -= 10; house(230, 46); x += 90; house(150, 34);
+    cp(140); low(x + 118); x += 236; house(220, 44); x += 100; y += 12; house(180, 38); x += 96; house(200, 42);
+    cp(140); low(x + 104); low(x + 280); x += 384; house(210, 44); x += 90; house(170, 36);
+    marks.street = [marks.last, x + 40, street];
+  } else flat(600);
   if (x < END) flat(END - x);
   cp(200); mark('gate'); thing({ k: 'house', x: x + 92, y, mat: 'wood' }); flat(232);
   if (bull === 'asleep') thing({ k: 'sleeper', x0: x - 8, x1: x + 326, y, mat: 'hide', tilt: null, home: true }); // he lies here as well
@@ -1189,7 +1186,6 @@ function buildRoad(ex = [null, null, null, null]) {
   level.drafts = things.filter((o) => o.k === 'vent' || o.k === 'smoke');
   level.moving = things.filter((o) => ['float', 'shade', 'vent', 'sleeper', 'stone', 'slat', 'gate'].includes(o.k) || (o.k === 'stack' && bull === 'along'));
   if (marks.street) level.street = (px) => (px > marks.street[0] && px < marks.street[1] ? marks.street[2] : null);
-  level.keyAt = (px) => { for (const [a, b, k] of keys) if (px > a - 70 && px < b + 70) return 'h' + a + k; return 'h'; };
 
   const cells = level.cells = [];
   const put = (o, a, b) => { for (let c = Math.max(0, Math.floor(a / 256)); c <= Math.floor(b / 256); c++) (cells[c] ||= []).push(o); };
@@ -2308,45 +2304,59 @@ const courses = (T, x, y) => {
   const k = Math.floor(d / n), q = ((x + 137 * (k + 1)) % T.w + T.w) % T.w, v = T.d[Math.min(T.h - 1, lo + Math.floor(d - k * n)) * T.w + q];
   return d - k * n < 1.6 ? dim(v, 0.45) : v;
 };
+// What a piece of ground is known by: all that its picture is painted from. Where two roads differ there, so do their pictures, whatever was told before.
+const LOOK = 16; // a little more than the paint looks to either side of the piece
+function pieceKey(level, c) {
+  const a = c * CHUNK - LOOK, b = (c + 1) * CHUNK + LOOK;
+  let key = 'c' + c + tintOf(level) + placeAt(level, a) + placeAt(level, b);
+  for (const s of level.spans) if (s.x1 > a && s.x0 < b) key += '|' + [s.x0, s.x1, s.y0, s.y1, s.mat, s.roof, s.street];
+  return key;
+}
+const laid = new WeakMap(); // the pieces of each road, so that the key is made only once
 function chunk(level, c) {
+  let mine = laid.get(level);
+  if (!mine) laid.set(level, (mine = new Map()));
+  let q = mine.get(c);
+  if (!q) mine.set(c, (q = once(pieceKey(level, c), () => paintPiece(level, c))));
+  return q;
+}
+function paintPiece(level, c) {
   const ice = level.ex[2] === 'ice', tint = level.tale ? 'eve' : ice;
-  return once('c' + (level.keyAt ? level.keyAt((c + 0.5) * CHUNK) + '/' : '') + c + ice, () => {
-    let lo = 1e9, hi = -1e9;
-    for (let x = c * CHUNK - 8; x <= (c + 1) * CHUNK + 8; x += 4) { const y = groundY(level, x); if (y !== null) { lo = Math.min(lo, y); hi = Math.max(hi, y); } }
-    if (lo > hi) return { img: null };
-    const y0 = Math.floor(lo) - 12, h = Math.ceil(hi) - y0 + DEPTH, p = new Px(CHUNK, h);
-    const there = (x, y) => { // is there ground at this point
-      const g0 = groundY(level, x);
-      if (g0 === null) return false;
-      const d = y - Math.round(g0), e = Math.min(edge(level, x, -1), edge(level, x, 1));
-      return d >= 0 && !(e < 6 && d > 5 && e < noise1(y * 0.17, x > 0 ? 7 : 8) * 5.4);
-    };
-    for (let i = 0; i < CHUNK; i++) {
-      const x = c * CHUNK + i, sp = spanAt(level, x);
-      if (!sp) continue;
-      const top = Math.round(groundY(level, x)), l = edge(level, x, -1), r = edge(level, x, 1), e = Math.min(l, r), water = sp.mat === 'water', T = soil(placeAt(level, x), sp.mat === 'sand' ? 'bed' : tint);
-      if (sp.roof) { roofColumn(p, i, x, y0, sp); continue; }
-      for (let y = Math.max(y0, top - UP); y < Math.min(top + DEPTH, y0 + h); y++) {
-        const d = y - top, k = (y - y0) * CHUNK + i;
-        if (water && d < 40) {
-          if (d >= 0) p.d[k] = d < 1 ? rgb('#e4f6fb') : [rgb('#8fd0ea'), rgb('#62b1dc'), rgb('#4494c8'), rgb('#3a7fb4')][clamp(Math.floor(d / 4 + noise2(x * 0.1, y * 0.4, 4)), 0, 3)];
-          continue;
-        }
-        if (d < 0) { if (e > 4) { const v = deep(T, x, d + UP); if (v) p.d[k] = v; } continue; }
-        if (e < 7 && d > 5 && !there(x, y)) continue;
-        let v = level.tale ? courses(T, x, d + UP) : deep(T, x, d + UP);
-        if (e < 9 && d > 2) { // a cliff has a lit side, a dark side and a line round it
-          if (!there(x - 1, y) || !there(x + 1, y)) v = LINE;
-          else if (l < r) v = dim(v, l < 5 ? 1.16 : 1.07);
-          else v = dim(v, r < 5 ? 0.68 : 0.84);
-        }
-        if (d > 80) v = dim(v, d > 120 ? 0.78 : 0.9);
-        p.d[k] = v;
+  let lo = 1e9, hi = -1e9;
+  for (let x = c * CHUNK - 8; x <= (c + 1) * CHUNK + 8; x += 4) { const y = groundY(level, x); if (y !== null) { lo = Math.min(lo, y); hi = Math.max(hi, y); } }
+  if (lo > hi) return { img: null };
+  const y0 = Math.floor(lo) - 12, h = Math.ceil(hi) - y0 + DEPTH, p = new Px(CHUNK, h);
+  const there = (x, y) => { // is there ground at this point
+    const g0 = groundY(level, x);
+    if (g0 === null) return false;
+    const d = y - Math.round(g0), e = Math.min(edge(level, x, -1), edge(level, x, 1));
+    return d >= 0 && !(e < 6 && d > 5 && e < noise1(y * 0.17, x > 0 ? 7 : 8) * 5.4);
+  };
+  for (let i = 0; i < CHUNK; i++) {
+    const x = c * CHUNK + i, sp = spanAt(level, x);
+    if (!sp) continue;
+    const top = Math.round(groundY(level, x)), l = edge(level, x, -1), r = edge(level, x, 1), e = Math.min(l, r), water = sp.mat === 'water', T = soil(placeAt(level, x), sp.mat === 'sand' ? 'bed' : tint);
+    if (sp.roof) { roofColumn(p, i, x, y0, sp); continue; }
+    for (let y = Math.max(y0, top - UP); y < Math.min(top + DEPTH, y0 + h); y++) {
+      const d = y - top, k = (y - y0) * CHUNK + i;
+      if (water && d < 40) {
+        if (d >= 0) p.d[k] = d < 1 ? rgb('#e4f6fb') : [rgb('#8fd0ea'), rgb('#62b1dc'), rgb('#4494c8'), rgb('#3a7fb4')][clamp(Math.floor(d / 4 + noise2(x * 0.1, y * 0.4, 4)), 0, 3)];
+        continue;
       }
-      if (ice && e < 60 && hash(x, 77) > 0.8) { const q = 11 + hash(x, 79) * 6; for (let j = 0; j < 4 + hash(x, 78) * 9; j++) p.dot(i, top - y0 + q + j, SNOW[j < 3 ? 3 : 2]); }
+      if (d < 0) { if (e > 4) { const v = deep(T, x, d + UP); if (v) p.d[k] = v; } continue; }
+      if (e < 7 && d > 5 && !there(x, y)) continue;
+      let v = level.tale ? courses(T, x, d + UP) : deep(T, x, d + UP);
+      if (e < 9 && d > 2) { // a cliff has a lit side, a dark side and a line round it
+        if (!there(x - 1, y) || !there(x + 1, y)) v = LINE;
+        else if (l < r) v = dim(v, l < 5 ? 1.16 : 1.07);
+        else v = dim(v, r < 5 ? 0.68 : 0.84);
+      }
+      if (d > 80) v = dim(v, d > 120 ? 0.78 : 0.9);
+      p.d[k] = v;
     }
-    return { img: p.toCanvas(), y0 };
-  });
+    if (ice && e < 60 && hash(x, 77) > 0.8) { const q = 11 + hash(x, 79) * 6; for (let j = 0; j < 4 + hash(x, 78) * 9; j++) p.dot(i, top - y0 + q + j, SNOW[j < 3 ? 3 : 2]); }
+  }
+  return { img: p.toCanvas(), y0 };
 }
 // how far to the nearest drop on one side, looking no further than 12
 function edge(level, x, d) {
@@ -2423,7 +2433,7 @@ function prepare(ex) {
   for (let i = 0; i < 4; i++) soil(i, ice);
 }
 
-return { once, placeAt, DARK, tintOf, FAR, drawBackdrop, CHUNK, chunk, column, drawTree, drawPlant, drawTuft, prepare, GRASS, SNOW, WOOD };
+return { once, placeAt, DARK, tintOf, FAR, drawBackdrop, CHUNK, pieceKey, chunk, column, drawTree, drawPlant, drawTuft, prepare, GRASS, SNOW, WOOD };
 })();
 // ---- things.js
 const $things_js = (() => {
