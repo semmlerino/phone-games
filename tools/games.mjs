@@ -18,6 +18,8 @@ export const GAMES = [
     started: () => window.__game.ui.started && !window.__game.ui.paused },
   { id: 'friend', name: 'The Load-Bearing Friend', short: 'Load-Bearing', from: 'LoadBearingFriend', page: 'LoadBearingFriend.html', color: '#0c0709', orientation: 'landscape', display: 'fullscreen', line: 'An old ram tells how it was, and every excuse comes true. Held sideways.',
     started: () => window.__game?.game.mode === 'table' },
+  { id: 'follow', name: 'Follow Me', short: 'Follow Me', from: 'FollowMe', page: 'FollowMe.html', color: '#081124', orientation: 'portrait', display: 'fullscreen', line: 'You are the light on a moor at night, and everybody walks straight towards you. Held upright.',
+    tap: [206, 560], started: () => window.followMe.sound.ctx?.state === 'running' },
 ]
 export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
 export const tapOf = (g) => g.tap || [450, 200]
