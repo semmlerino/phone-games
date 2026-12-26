@@ -1,25 +1,43 @@
-// Copies the finished games out of their own folders and makes each one installable: icon, manifest, offline copy.
-//   node tools/build.mjs orbit neon    these and no others: every game goes out with its own yes, and its folder may hold newer work
+// Makes each game installable: icon, manifest, offline copy. The tag `on-phone` in a game's own repository marks the version that is published.
+//   node tools/build.mjs orbit neon      builds these from their tags again, for a change made here
+//   node tools/build.mjs orbit=REF       builds another version of a game, a branch or a commit: only once that game's new version is approved
+//   node tools/build.mjs --mark orbit=REF    moves the tag there, once exactly that version is on origin/main
 //   node tools/build.mjs all
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
 const root = path.resolve(import.meta.dirname, '..')
 const games = path.resolve(process.env.GAMES || path.join(root, '..'))
-// at: the branch that holds the version meant for the phone, when the folder itself has newer work he has not approved for it yet.
-// needs: words that only the version meant for the phone contains. A build without them is not copied; the published one stays.
+const TAG = 'on-phone'
+// make: how the page is built, for a game that does not keep its built page in git
 const LIST = [
-  { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth/dist', page: 'index.html', color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
-  { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', at: 'pause-button-phone', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
-  { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift/dist', page: 'SunsetShift.html', color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
+  { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth', page: 'dist/index.html', make: ['node', 'verify/build.mjs'], color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
+  { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
+  { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift', page: 'dist/SunsetShift.html', make: ['npm', 'run', 'build'], color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
   { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
-  { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon/dist', page: 'SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
-  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit-phone', page: 'TetheredOrbit.html', needs: 'CONTROLS 2: TAP', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
+  { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon', page: 'dist/SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
+  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
 ]
-const asked = process.argv.slice(2), ids = LIST.map((g) => g.id), wrong = asked.filter((a) => a !== 'all' && !ids.includes(a))
-if (!asked.length || wrong.length) { console.error(`${wrong.length ? `unknown: ${wrong.join(', ')}. ` : ''}Name the games to copy: ${ids.join(', ')}, or all`); process.exit(2) }
+const mark = process.argv[2] === '--mark', asked = process.argv.slice(mark ? 3 : 2).flatMap((a) => (a === 'all' ? LIST.map((g) => g.id) : [a])).map((a) => { const [id, ...ref] = a.split('='); return { id, g: LIST.find((q) => q.id === id), ref: ref.join('=') } })
+const wrong = asked.filter((q) => !q.g || (mark && !q.ref)).map((q) => q.id)
+if (!asked.length || wrong.length) { console.error(`${wrong.length ? `not understood: ${wrong.join(', ')}. ` : ''}Name the games, as in the first lines of tools/build.mjs: ${LIST.map((g) => g.id).join(', ')}, or all`); process.exit(2) }
+const git = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { maxBuffer: 1e9 })
+const commit = (dir, ref) => { try { return git(dir, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`).toString().trim() } catch { throw new Error(`${dir} has no ${ref}`) } }
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-games-')); process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }))
+const unpack = (dir, rev, to, ...only) => { fs.mkdirSync(to, { recursive: true }); execFileSync('tar', ['-x', '-C', to], { input: git(dir, 'archive', rev, ...only) }) }
+// The folder with a game's built page, as that commit has it. What lies about uncommitted in the game's own folder is never used
+function built(g, rev) {
+  const dir = path.join(games, g.from), to = path.join(tmp, `${g.id}-game`)
+  if (!g.make) { fs.mkdirSync(path.dirname(path.join(to, g.page)), { recursive: true }); fs.writeFileSync(path.join(to, g.page), git(dir, 'show', `${rev}:${g.page}`)) } else {
+    unpack(dir, rev, to)
+    if (fs.existsSync(path.join(dir, 'node_modules'))) fs.symlinkSync(path.join(dir, 'node_modules'), path.join(to, 'node_modules'))
+    execFileSync(g.make[0], g.make.slice(1), { cwd: to, stdio: ['ignore', 'ignore', 'inherit'] })
+  }
+  return path.dirname(path.join(to, g.page))
+}
 const once = (text, find, put) => {
   if (text.split(find).length !== 2) throw new Error(`expected exactly one ${find}`)
   return text.replace(find, () => put)
@@ -30,16 +48,14 @@ const WHOLE = `<script>if (!matchMedia('(display-mode: browser)').matches) Eleme
 const head = (g) => `<link rel="manifest" href="./app.webmanifest">\n<link rel="icon" href="./icon.png">\n<meta name="robots" content="noindex">\n<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>\n`
 const style = `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-content:center;gap:20px;padding:24px;background:#14161f;color:#f2eee4;font:18px/1.45 system-ui,sans-serif}a{color:inherit}`
 
-for (const g of LIST.filter((q) => asked.includes('all') || asked.includes(q.id))) {
-  const src = path.join(games, g.from), out = path.join(root, g.id)
-  let html = g.at ? execFileSync('git', ['-C', src, 'show', `${g.at}:${g.page}`], { encoding: 'utf8', maxBuffer: 1e8 }) : fs.readFileSync(path.join(src, g.page), 'utf8')
-  if (g.needs && !html.includes(g.needs)) { console.log(`${g.id} KEPT as published: ${path.join(src, g.page)} is not the phone version (no "${g.needs}" in it)`); continue }
+function make(g, rev, out) {
+  const src = built(g, rev), page = path.basename(g.page); let html = fs.readFileSync(path.join(src, page), 'utf8')
   html = html.replace(/\s*<link rel="icon"[^>]*>/, '')
   html = once(html, '<title>', head(g) + (g.display === 'fullscreen' && html.includes('requestFullscreen') ? WHOLE : '') + '<title>')
-  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out) // only now: a game that is not there keeps its last copy
+  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out) // only now: when anything above fails, the published copy stays
   fs.writeFileSync(path.join(out, 'index.html'), html)
   // A single-file game is only its page. Moth also has pictures, a style sheet and modules.
-  if (g.id === 'moth') for (const f of files(src)) if (f !== g.page && !g.skip.test(f)) { fs.mkdirSync(path.dirname(path.join(out, f)), { recursive: true }); fs.copyFileSync(path.join(src, f), path.join(out, f)) }
+  if (g.id === 'moth') for (const f of files(src)) if (f !== page && !g.skip.test(f)) { fs.mkdirSync(path.dirname(path.join(out, f)), { recursive: true }); fs.copyFileSync(path.join(src, f), path.join(out, f)) }
   fs.copyFileSync(path.join(root, 'icons', g.id + '.png'), path.join(out, 'icon.png'))
   fs.writeFileSync(path.join(out, 'app.webmanifest'), JSON.stringify({
     id: `/phone-games/${g.id}/`, name: g.name, short_name: g.short, start_url: './', scope: './', display: g.display, orientation: g.orientation,
@@ -81,8 +97,23 @@ addEventListener('fetch', (e) => {
   e.respondWith(caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true })).then((hit) => hit || fetch(e.request)))
 })
 `)
-  console.log(g.id, version, keep.length + ' files', Math.round(keep.reduce((n, f) => n + fs.statSync(path.join(out, f)).size, 0) / 1024) + ' KB')
+  return `${version}, ${keep.length} files, ${Math.round(keep.reduce((n, f) => n + fs.statSync(path.join(out, f)).size, 0) / 1024)} KB`
 }
+let failed = 0
+for (const { id, g, ref } of asked) {
+  const dir = path.join(games, g.from)
+  try {
+    const rev = commit(dir, ref || TAG), short = rev.slice(0, 7)
+    if (!mark) { console.log(`${id} ${short}${ref ? ` (${ref})` : ''}: ${make(g, rev, path.join(root, id))}`); continue }
+    // The tag may only say what is true: the copy on origin/main has to be this version, byte for byte
+    const mine = path.join(tmp, `${id}-made`), there = path.join(tmp, 'published'); make(g, rev, mine); unpack(root, 'origin/main', there, id)
+    const print = (d) => files(d).sort().map((f) => `${f} ${createHash('sha256').update(fs.readFileSync(path.join(d, f))).digest('hex')}`).join('\n')
+    if (print(mine) !== print(path.join(there, id))) throw new Error(`the published copy is not ${short}, so the tag stays where it is`)
+    git(dir, 'tag', '-f', '-a', TAG, rev, '-m', `The version on the phone, published with PhoneGames ${git(root, 'log', '-1', '--format=%h', 'origin/main', '--', id).toString().trim()}`)
+    console.log(`${id}: ${TAG} is ${short}`)
+  } catch (e) { failed++; console.error(`${id} NOT ${mark ? 'MARKED' : 'BUILT'}: ${e.message.split('\n')[0]}`) }
+}
+if (mark) process.exit(failed ? 1 : 0)
 fs.writeFileSync(path.join(root, 'index.html'), `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -94,3 +125,4 @@ fs.writeFileSync(path.join(root, 'index.html'), `<!doctype html>
 ${LIST.map((g) => `<a href="./${g.id}/install.html"><img src="./${g.id}/icon.png" alt=""><span><b>${g.name}</b>${g.line}</span></a>`).join('\n')}
 `)
 fs.writeFileSync(path.join(root, '.nojekyll'), '')
+process.exit(failed ? 1 : 0)
