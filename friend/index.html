@@ -21,7 +21,7 @@ body { display: grid; place-items: center; }
 <canvas id="screen" width="480" height="270" aria-label="The Load-Bearing Friend"></canvas>
 <div id="turn">Turn the phone on its side.</div>
 <script>
-// built from src/ by tools/build.mjs, source a6e1a858b3ff
+// built from src/ by tools/build.mjs, source 72010e07875a
 'use strict';
 (() => {
 // ---- constants.js
@@ -2447,8 +2447,9 @@ const show = (g, name, x, y, ice, depth = 3) => {
 };
 
 // ---- the bridge that is down ------------------------------------------------------------------------------------------
-function rope(g, x0, y0, x1, y1, sag, t, wind) {
-  const n = Math.max(4, Math.ceil(Math.abs(x1 - x0) / 2)), at = (u) => [Math.round(lerp(x0, x1, u) + Math.sin(Math.PI * u) * wind * 7), Math.round(lerp(y0, y1, u) + Math.sin(Math.PI * u) * (sag + Math.sin(t * 2 + x0) * 1.2))];
+// k: which rope it is, so that each swings in its own time; n: its strands, as many as it has when nobody shakes it. Neither may come from where it is on the screen, or it twitches as soon as the picture scrolls
+function rope(g, x0, y0, x1, y1, sag, t, wind, k, n) {
+  const at = (u) => [Math.round(lerp(x0, x1, u) + Math.sin(Math.PI * u) * wind * 7), Math.round(lerp(y0, y1, u) + Math.sin(Math.PI * u) * (sag + Math.sin(t * 2 + k * 2.1) * 1.2))];
   for (let i = 0; i <= n; i++) {
     const [x, y] = at(i / n);
     g.fillStyle = '#4a2f1e'; g.fillRect(x, y - 1, 3, 5);
@@ -2465,7 +2466,7 @@ const post = (ice) => once('post' + ice, () => { // the painted top of it, and t
 });
 function drawDown(g, X, Y, o, posts, th, t, wind, ice) {
   const pts = posts.map((q) => { const dt = Math.max(0, t - th[q.i * 4 + 1]); const k = th[q.i * 4 + 1] ? Math.exp(-dt * 4) * Math.cos(dt * 17) : 0; return [q.x + k * 2.5, q.y + Math.max(-7, Math.min(9, k * 11)) * (th[q.i * 4 + 1] < t - 0.01 ? 1 : 0), k]; });
-  const all = [[o.x0 + 4, o.y + 2], ...pts, [o.x1 - 4, o.y + 2]], img = post(ice), po = sprite('post').o, plank = sprite('plank');
+  const all = [[o.x0 + 4, o.y + 2], ...pts, [o.x1 - 4, o.y + 2]], rest = [o.x0 + 4, ...posts.map((q) => q.x), o.x1 - 4], img = post(ice), po = sprite('post').o, plank = sprite('plank');
   for (let i = 0; i + 1 < all.length; i++) {
     if (i % 3 === 1) { // torn: two ends hang, each with a plank on it
       for (const [q, d] of [[all[i], 1], [all[i + 1], -1]]) for (let j = 0; j < 30; j++) {
@@ -2474,7 +2475,7 @@ function drawDown(g, X, Y, o, posts, th, t, wind, ice) {
         if (j === 29) show(g, 'plank', x + 1 + d * 7, y + 2, ice, 2);
       }
     } else {
-      const at = rope(g, X(all[i][0]), Y(all[i][1] + 17), X(all[i + 1][0]), Y(all[i + 1][1] + 17), 16, t, wind);
+      const at = rope(g, X(all[i][0]), Y(all[i][1] + 17), X(all[i + 1][0]), Y(all[i + 1][1] + 17), 16, t, wind, i, Math.ceil((rest[i + 1] - rest[i]) / 2));
       for (const u of [0.34, 0.68]) { const [x, y] = at(u); show(g, 'plank', x + 2, y + plank.o[1] + 1, ice, 2); }
     }
   }
