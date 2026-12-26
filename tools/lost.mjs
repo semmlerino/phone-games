@@ -16,7 +16,7 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
 let bad = 0
 const say = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) bad++ }
-await Promise.all(GAMES.map(async (g) => {
+const lose = async (g) => {
   const { id } = g
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--mute-audio', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-process-crash-limit'] })
   try {
@@ -39,5 +39,7 @@ await Promise.all(GAMES.map(async (g) => {
     say(n.gone > 0, `${id}: the graphics process was killed (${n.gone} of ${n.all} canvases hit)`)
     say(!n.blank, `${id}: draws nothing that was lost and not painted again (${n.blank})`); say(!errors.length, `${id}: no errors ${errors.slice(0, 2)}`)
   } catch (e) { say(false, `${id}: ${e.message.slice(0, 300)}`) } finally { await browser.close() }
-}))
+}
+// Four at a time: every game draws in software here, and with eight at once some had not painted again when they were looked at
+const todo = [...GAMES]; await Promise.all([1, 2, 3, 4].map(async () => { while (todo.length) await lose(todo.shift()) }))
 server.close(); process.exit(bad ? 1 : 0)
