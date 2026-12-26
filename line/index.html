@@ -6,6 +6,7 @@
 <link rel="icon" href="./icon.png">
 <meta name="robots" content="noindex">
 <script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<script>if (!matchMedia('(display-mode: browser)').matches) Element.prototype.requestFullscreen = () => Promise.resolve()</script>
 <title>Draw the Line</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1b2450; overflow: hidden; overscroll-behavior: none }
@@ -9573,6 +9574,12 @@ const STEP = 1 / 120
 const SAVE = 'draw-the-line'
 const canvas = document.getElementById('game')
 const ctx = canvas.getContext('2d', { alpha: false })
+/**
+ * A phone short of memory takes back what the graphics chip holds, and a picture painted once is not painted again: the pause
+ * button was gone. So when the chip is back, `put` paints this canvas again.
+ * (Keeping the pictures in ordinary memory with willReadFrequently helps as well, but costs a tenth more work in every frame.)
+ */
+const outlive = (c, put) => c.addEventListener('contextrestored', put)
 
 // ---- keeping ----
 
@@ -9791,7 +9798,9 @@ function sheet(s) {
   c.height = s.h
   const g = c.getContext('2d')
   const image = new ImageData(new Uint8ClampedArray(s.d.buffer), s.w, s.h)
-  return { c, s, put: () => g.putImageData(image, 0, 0) }
+  const put = () => g.putImageData(image, 0, 0)
+  outlive(c, put)
+  return { c, s, put }
 }
 function build() {
   shown = ''
