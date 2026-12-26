@@ -12,6 +12,8 @@ import { execFileSync } from 'node:child_process'
 const root = path.resolve(import.meta.dirname, '..')
 const games = path.resolve(process.env.GAMES || path.join(root, '..'))
 const TAG = 'on-phone'
+// Which commit each folder here was built from. A tag can lag behind: not moved after a release, or an old one in another checkout, which a plain fetch does not replace
+const RECORD = path.join(root, 'versions.json'), record = fs.existsSync(RECORD) ? JSON.parse(fs.readFileSync(RECORD, 'utf8')) : {}
 // make: how the page is built, for a game that does not keep its built page in git
 const LIST = [
   { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth', page: 'dist/index.html', make: ['node', 'verify/build.mjs'], color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
@@ -104,7 +106,11 @@ for (const { id, g, ref } of asked) {
   const dir = path.join(games, g.from)
   try {
     const rev = commit(dir, ref || TAG), short = rev.slice(0, 7)
-    if (!mark) { console.log(`${id} ${short}${ref ? ` (${ref})` : ''}: ${make(g, rev, path.join(root, id))}`); continue }
+    if (!mark) {
+      if (!ref && record[id] !== rev) throw new Error(`${TAG} is ${short}, but the copy here was built from ${record[id]?.slice(0, 7) ?? 'an unknown version'}. After a release: --mark ${id}=REF. In another checkout: git -C ${dir} fetch origin --force tag ${TAG}`)
+      console.log(`${id} ${short}${ref ? ` (${ref})` : ''}: ${make(g, rev, path.join(root, id))}`)
+      record[id] = rev; fs.writeFileSync(RECORD, JSON.stringify(Object.fromEntries(LIST.filter((q) => record[q.id]).map((q) => [q.id, record[q.id]])), null, 2) + '\n'); continue
+    }
     // The tag may only say what is true: the copy on origin/main has to be this version, byte for byte
     const mine = path.join(tmp, `${id}-made`), there = path.join(tmp, 'published'); make(g, rev, mine); unpack(root, 'origin/main', there, id)
     const print = (d) => files(d).sort().map((f) => `${f} ${createHash('sha256').update(fs.readFileSync(path.join(d, f))).digest('hex')}`).join('\n')

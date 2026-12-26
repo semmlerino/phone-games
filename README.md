@@ -15,9 +15,9 @@ Open the page in Chrome, choose a game, tap **Install**.
 
 The games live in their own folders, next to this one (or under `GAMES=/path`), each a single game with controls for the PC and for the phone. In each, the git tag `on-phone` marks the version that is published here, so newer work there never slips out.
 
-- `node tools/build.mjs orbit` builds the games you name from their tags, adds icon, manifest and offline copy, and writes their folders (`moth/`, `line/`, `sunset/`, `neon/`, `talon/`, `orbit/`) and `index.html`; do not edit those by hand. With every tag right, `node tools/build.mjs all` changes nothing.
+- `node tools/build.mjs orbit` builds the games you name from their tags, adds icon, manifest and offline copy, and writes their folders (`moth/`, `line/`, `sunset/`, `neon/`, `talon/`, `orbit/`) and `index.html`; do not edit those by hand. `versions.json` records which commit each folder was built from; when a tag says something else, the build stops and leaves the published copy alone. With every tag right, `node tools/build.mjs all` changes nothing.
 - `node tools/build.mjs orbit=REF` takes a newer branch or commit instead. After it is pushed, `node tools/build.mjs --mark orbit=REF` moves the tag; it refuses unless that version is what `origin/main` holds.
 - A small fix for the phone, when the game's folder is already ahead: branch from `on-phone`, fix, publish that branch, and merge it into the game.
-- A tag is local until `git push --force origin on-phone` in the game's repository, which also sends the commits it stands on. In a fresh copy, `git fetch --tags` brings it.
+- A tag is local until `git push --force origin on-phone` in the game's repository, which also sends the commits it stands on. A fresh clone has it; an older checkout keeps its old one until `git fetch origin --force tag on-phone`.
 
 `node tools/check.mjs` opens each at phone size, with the network off, and asks Chrome whether it can be installed; give it the web address to check the published copy. Pushing to `main` publishes. `node tools/lost.mjs` kills Chrome's graphics process in the middle of every game and looks whether any picture is gone for good.
