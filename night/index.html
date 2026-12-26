@@ -1,0 +1,4463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>A Thumb of Night</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#a9ccd6">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1626; overscroll-behavior: none; position: fixed; inset: 0; }
+* { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; touch-action: none; box-sizing: border-box; }
+#game { position: absolute; left: 50%; top: 0; transform: translateX(-50%); display: block; }
+#pause { position: absolute; inset: 0; display: none; background: rgba(13, 18, 46, .9); color: #efe6d2; font: 19px/1.3 Georgia, "Noto Serif", serif; }
+#pause.open { display: flex; align-items: center; justify-content: center; }
+#pause div { width: min(320px, 82%); }
+#pause button { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 60px; padding: 0 6px; border: 0; border-bottom: 1px solid rgba(239, 230, 210, .16); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#pause button:last-child { border-bottom: 0; }
+#pause button:active { background: rgba(239, 230, 210, .1); }
+#pause button:focus { outline: none; }
+#pause span { color: #f2b96a; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="pause" role="dialog" aria-label="Pause"><div>
+<button data-do="on">Go on</button>
+<button data-do="again">Begin again</button>
+<button data-do="opening">See the opening again</button>
+<button data-do="sound">Sound <span></span></button>
+<button data-do="vibration">Vibration <span></span></button>
+<button data-do="version">The night grows as you hold <span></span></button>
+</div></div>
+<script>
+'use strict'
+;(() => {
+const { liftAt, K } = (() => {
+// The numbers that can be tuned. Lengths in points, times in seconds.
+// How far the middle of the night stands above the thumb: farther low on the glass, where the hand hides more.
+const liftAt = (y) => {
+  const t = Math.min(1, Math.max(0, (y - 430) / 220))
+  return K.LIFT + K.LIFT_LOW * t * t * (3 - 2 * t)
+}
+
+const K = {
+  STEP: 1 / 120, // one step of the rules
+  R: 100, // the night's radius
+  R_START: 52, // how wide it already is in the first picture after a touch
+  R_DAY: 74, // the small afternoon under the thumb at the end
+  LIFT: 56, // how far the middle of the night stands above the thumb ...
+  LIFT_LOW: 16, // ... and so much farther low on the glass
+  SPRING: 420, // how hard the night opens
+  DAMP: 30,
+  CLOSE: 0.26, // how long it takes to close
+  MIN_HOLD: 0.24, // a short tap still shows this much night
+  B_START: 34, // second version: as wide as a lamp ...
+  B_FULL: 930, // ... to the whole street ...
+  B_TIME: 8, // ... in this time
+  B_POW: 1.8,
+  B_CLOSE: 0.42,
+
+  CAT_WALK: 46,
+  CAT_RUN: 150,
+  CAT_NEAR: 9, // close enough to the thumb: she stops
+  CAT_FAR: 20, // so far away that she sets off again
+  CAT_EDGE: 13, // how far inside the dark she keeps
+  CAT_CHASE: 1.5, // when the night runs away from her she runs after it for so long
+  CAT_REACH: 95, // if it is no farther off than this
+  EYE: 0.22, // dark this long, and she opens her eyes
+  HEAD: 2.6, // held on, she lifts her head after this
+  RISE: 4.4, // and gets up after this
+  STRETCH: 1.15,
+  JUMP: 0.5,
+  CROUCH: 0.2,
+
+  BASKET: 40, // points a second along the line
+  WIDOW: 27,
+  FISHER: 27,
+  MEET: 50, // so close that they can take hands
+  MEET_TIME: 0.7,
+  LANTERN: 72, // her lantern is light enough for him this far
+  DUSK_TIME: 7,
+  SWELL: 9, // held on when all four have their evening, the night spreads by itself
+
+  HINT_PRESS: 2.4, // untouched this long, and the finger shows itself
+  HINT_AGAIN: 1.5,
+  HINT_SLIDE: 1.7,
+  HINT_CALM: 5, // no finger while something is still going on: this long nothing new, and the thumb quite still
+  HINT_LATE: 9, // later in the game it waits much longer
+}
+return { liftAt, K }
+})()
+const { W, H, TOP, BOTTOM, RIDGE, TALL, TOWER, BAKERY, SHOP, CANOPY, GAP, NHOUSE, DOOR, STREET, QUAY, LINE, lineY, STEPS, STEP_W, STEP_H, stepY, slopeY, WATER, LAMPS, WINDOWS, HWIN, CATWAY } = (() => {
+// Where everything in the street stands, in points of a 412 by 839 picture. The painting is taller than that at both
+// ends, so that a taller phone is filled as well.
+const W = 412
+const H = 839
+const TOP = -70
+const BOTTOM = 930
+
+// The upper lane
+const RIDGE = { x0: 52, x1: 324, y: 285, eave: 336 }
+const TALL = { x0: 322, x1: 424, eave: 172, peak: 128 }
+const TOWER = { x0: -14, x1: 52, eave: 226, peak: 186 }
+// The street
+const BAKERY = { x0: 14, x1: 214, ridge: 405, eave: 442, y1: 606 }
+const SHOP = { x0: 46, x1: 164, y0: 464, y1: 540, counter: 527 }
+const CANOPY = { x0: 168, x1: 210, y: 514 }
+const GAP = { x0: 214, x1: 394 }
+const NHOUSE = { x0: 222, x1: 390, peak: 360, eave: 422, y1: 606 }
+const DOOR = { x: 263, w: 34, y0: 526, y1: 606 }
+const STREET = 606
+const QUAY = 626
+const LINE = { x0: 170, y0: 460, x1: 396, y1: 453, sag: 11 }
+const lineY = (x) => {
+  const t = (x - LINE.x0) / (LINE.x1 - LINE.x0)
+  return LINE.y0 + (LINE.y1 - LINE.y0) * t + LINE.sag * 4 * t * (1 - t)
+}
+// The harbour steps
+const STEPS = { x0: 64, x1: 262, y0: 776, y1: 626, n: 12 }
+const STEP_W = (STEPS.x1 - STEPS.x0) / STEPS.n
+const STEP_H = (STEPS.y0 - STEPS.y1) / STEPS.n
+const stepY = (x) => {
+  if (x <= STEPS.x0) return STEPS.y0
+  if (x >= STEPS.x1 - 0.01) return STEPS.y1
+  return STEPS.y0 - STEP_H * (Math.floor((x - STEPS.x0) / STEP_W) + 1)
+}
+const slopeY = (x) => {
+  if (x <= STEPS.x0 - 8) return STEPS.y0
+  if (x >= STEPS.x1 - 8) return STEPS.y1
+  return STEPS.y0 + ((STEPS.y1 - STEPS.y0) * (x + 8 - STEPS.x0)) / (STEPS.x1 - STEPS.x0)
+}
+const WATER = 790
+
+const LAMPS = [
+  { id: 'cat', x: 290, y: 236, r: 92, kind: 'bracket', from: 322 },
+  { id: 'baker', x: 30, y: 484, r: 84, kind: 'bracket', from: 14 },
+  { id: 'house', x: 303, y: 537, r: 88, kind: 'post', foot: 612 },
+  { id: 'quay', x: 384, y: 660, r: 84, kind: 'wall', from: 412 },
+]
+
+// Windows that light up one after another as the night slides over them. note: a step of the scale they sound.
+const WINDOWS = [
+  { x: 22, y: 254, w: 17, h: 26, shut: '#7d9a86', note: 7 },
+  { x: 76, y: 368, w: 20, h: 30, shut: '#5d8f8a', note: 4 },
+  { x: 122, y: 368, w: 20, h: 30, shut: '#5d8f8a', note: 5 },
+  { x: 168, y: 368, w: 20, h: 30, shut: '#5d8f8a', note: 6, kind: 'snore' },
+  { x: 214, y: 368, w: 20, h: 30, shut: '#5d8f8a', note: 7 },
+  { x: 366, y: 212, w: 24, h: 34, shut: '#47767f', note: 10, kind: 'pipe' },
+  { x: 366, y: 282, w: 24, h: 34, shut: '#47767f', note: 9 },
+  { x: 366, y: 348, w: 24, h: 34, shut: '#47767f', note: 8 },
+  { x: 150, y: 220, w: 8, h: 11, far: 1, note: 11 },
+  { x: 172, y: 232, w: 8, h: 11, far: 1, note: 12 },
+  { x: 204, y: 212, w: 8, h: 11, far: 1, note: 13 },
+  { x: 228, y: 226, w: 8, h: 11, far: 1, note: 14 },
+  { x: 250, y: 216, w: 8, h: 11, far: 1, note: 12 },
+  { x: 118, y: 236, w: 8, h: 11, far: 1, note: 10 },
+  { x: 268, y: 240, w: 8, h: 11, far: 1, note: 11 },
+  { x: 84, y: 164, w: 7, h: 15, far: 1, arch: 1, note: 14 },
+]
+// The windows of the house that is there only at night: they belong to the story, not to the thumb.
+const HWIN = {
+  up: { x: 340, y: 462, w: 32, h: 38, shut: '#a8505a', house: 1 },
+  mid: { x: 306, y: 502, w: 14, h: 22, house: 1 },
+  down: { x: 344, y: 554, w: 38, h: 42, shut: '#a8505a', house: 1, box: 1 },
+  attic: { x: 306, y: 396, w: 18, h: 18, round: 1, house: 1 },
+}
+
+// The cat's way: along the ridge, down over the gutter, along the baker's ridge, down over the door to the sill.
+const CATWAY = [
+  { x: 284, y: 283, go: 'walk' },
+  { x: 74, y: 283, go: 'jump' },
+  { x: 88, y: 337, go: 'jump' },
+  { x: 74, y: 403, go: 'walk' },
+  { x: 178, y: 403, go: 'jump' },
+  { x: 192, y: 512, go: 'jump' },
+  { x: 150, y: 539, go: 'walk' },
+  { x: 64, y: 533, go: 'end' },
+]
+return { W, H, TOP, BOTTOM, RIDGE, TALL, TOWER, BAKERY, SHOP, CANOPY, GAP, NHOUSE, DOOR, STREET, QUAY, LINE, lineY, STEPS, STEP_W, STEP_H, stepY, slopeY, WATER, LAMPS, WINDOWS, HWIN, CATWAY }
+})()
+const { catPose, BAKE, bakerPose, widowPose, fisherPose } = (() => {
+// What each of the four looks like in each state, as numbers. The simulation lets every joint glide to its number, so a
+// pose never jumps.
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v)
+const between = (t, a, b) => t >= a && t < b
+const bump = (t, a, b) => (t <= a || t >= b ? 0 : Math.sin(((t - a) / (b - a)) * Math.PI))
+
+// ---- the cat. h: hip, s: shoulder, k: head from the shoulder, t1 t2: tail, f b: paws, tuck: legs folded away
+const CAT = {
+  sleep: { hx: -9, hy: -9.5, sx: 7, sy: -8, kx: 8, ky: 2.6, ha: 0.5, arch: -4.5, t1: 2.75, t2: -0.43, f: 6, b: 6, walk: 0, tuck: 1, eye: 0, ear: 0.3, air: 0, paw: 0, fat: 1.5 },
+  eyes: { hx: -9, hy: -9.5, sx: 7, sy: -8.6, kx: 9, ky: -1.5, ha: 0.2, arch: -4.5, t1: 2.75, t2: -0.36, f: 6, b: 6, walk: 0, tuck: 1, eye: 1, ear: 1, air: 0, paw: 0, fat: 1.4 },
+  head: { hx: -10, hy: -9.5, sx: 8, sy: -11, kx: 8, ky: -9.5, ha: -0.05, arch: -3.5, t1: 2.9, t2: -0.28, f: 7, b: 6, walk: 0, tuck: 1, eye: 1, ear: 1, air: 0, paw: 0, fat: 1.2 },
+  stretch: { hx: -12, hy: -21, sx: 9, sy: -10, kx: 12, ky: -4, ha: -0.25, arch: 3.4, t1: -1.9, t2: 0.2, f: 15, b: -2, walk: 0, tuck: 0, eye: 0.1, ear: 0.4, air: 0, paw: 0, fat: 0 },
+  stand: { hx: -12, hy: -19, sx: 10, sy: -20, kx: 11, ky: -9, ha: 0, arch: -0.6, t1: -2.0, t2: 0.14, f: 1, b: -1, walk: 0, tuck: 0, eye: 1, ear: 1, air: 0, paw: 0, fat: 0 },
+  walk: { hx: -12.5, hy: -18.6, sx: 10.5, sy: -19.4, kx: 12.5, ky: -7, ha: 0.05, arch: -0.4, t1: -2.0, t2: 0.12, f: 0, b: 0, walk: 1, tuck: 0, eye: 1, ear: 1, air: 0, paw: 0, fat: 0 },
+  peer: { hx: -12, hy: -18.6, sx: 9.5, sy: -18.6, kx: 13.5, ky: -6, ha: 0.16, arch: -0.8, t1: -2.3, t2: 0.2, f: 2, b: -1, walk: 0, tuck: 0, eye: 1, ear: 1.2, air: 0, paw: 1, fat: 0 },
+  sit: { hx: -7, hy: -9, sx: 4, sy: -21, kx: 5.5, ky: -10, ha: 0, arch: -2.4, t1: 2.9, t2: -0.32, f: 3, b: 5, walk: 0, tuck: 0.35, eye: 1, ear: 1, air: 0, paw: 0, fat: 0.7 },
+  crouch: { hx: -11, hy: -12, sx: 8, sy: -12, kx: 12, ky: -3, ha: 0.3, arch: -2.5, t1: -2.7, t2: 0.1, f: 3, b: 5, walk: 0, tuck: 0, eye: 1, ear: 0.6, air: 0, paw: 0, fat: 0 },
+  jump: { hx: -14, hy: -18, sx: 11, sy: -20, kx: 12, ky: -4, ha: 0.1, arch: 0.6, t1: -2.8, t2: 0.12, f: 13, b: -11, walk: 0, tuck: 0, eye: 1, ear: 0.7, air: 1, paw: 0, fat: 0 },
+}
+CAT.rise = CAT.stretch
+
+function catPose(sim) {
+  const c = sim.cat, P = CAT[c.state === 'sill' ? 'sit' : c.state] || CAT.stand
+  const o = { ...P }
+  if (c.state === 'rise') {
+    // yawn and stretch first, then the back goes up, then she stands
+    if (c.t < 0.75) Object.assign(o, CAT.stretch, { yawn: bump(c.t, 0.1, 0.75) })
+    else Object.assign(o, CAT.stand)
+  }
+  o.yawn = o.yawn || 0
+  o.lash = c.state === 'peer' ? 1 : c.state === 'walk' ? 0.55 : c.state === 'sill' ? 0.35 : 0.15
+  o.groom = 0
+  o.look = 0
+  if (c.state === 'peer') {
+    const next = sim.nextOnWay()
+    o.ha = next.y > sim.v.catY + 20 ? 0.55 : 0.12
+    o.ky = next.y > sim.v.catY + 20 ? -2 : -6
+  }
+  if (c.state === 'sit' || c.state === 'sill') {
+    // she licks a paw now and then, and looks at whoever moves
+    const t = c.t % 9
+    o.groom = c.t > 3 && t > 4 && t < 6.6 ? 1 : 0
+    if (o.groom) Object.assign(o, { ky: -6.5, kx: 6.5, ha: 0.35 + 0.22 * Math.sin(c.t * 9), eye: 0 })
+    if (c.state === 'sill' && !sim.dusk.on && !o.groom) o.look = -1
+  }
+  if (c.landed > 0) {
+    o.hy += 5 * c.landed
+    o.sy += 6 * c.landed
+  }
+  if (c.state === 'walk' && sim.v.run > 0) o.t1 -= sim.v.run * 0.5
+  return o
+}
+
+// ---- the baker, seen from the counter up. x: where he stands, lx ly rx ry: his hands from there
+const BAKE = {
+  sneeze: 1.0,
+  light: 4.0,
+  into: 9.2,
+  out: 13.1,
+  hang: 15.1,
+  done: 16,
+  events: [
+    { at: 0.05, type: 'nose' }, { at: 1.0, type: 'sneeze' }, { at: 1.9, type: 'huh' }, { at: 3.5, type: 'match' }, { at: 4.0, type: 'oven' },
+    { at: 5.2, type: 'slap' }, { at: 5.9, type: 'slap' }, { at: 6.6, type: 'slap' }, { at: 7.75, type: 'slap' }, { at: 9.2, type: 'into' },
+    { at: 11, type: 'smell' }, { at: 13.1, type: 'loaf' }, { at: 15.1, type: 'hang' },
+  ],
+}
+const BAKER_ASLEEP = { x: 0, lean: 0, hd: 0.42, hy: 3.5, lx: -9, ly: -4, rx: 9, ry: -5, eye: 0, mouth: 0.25, brow: 0, hat: 0, face: 1, peel: 0, pa: 0 }
+function bakerPose(sim) {
+  const b = sim.baker, t = b.t, o = { ...BAKER_ASLEEP }
+  o.hy += Math.sin(sim.v.breath * 1.5) * 0.9
+  o.mouth = 0.2 + 0.3 * Math.max(0, Math.sin(sim.v.breath * 1.5))
+  if (!b.awake) return o
+  const up = { hd: 0, hy: 0, eye: 1, mouth: 0, brow: 0.3 }
+  if (t < 1) return Object.assign(o, { hd: -0.35 - t * 0.35, hy: -2, eye: 0, mouth: t, brow: 1, lx: -13, ly: -12, rx: 12, ry: -13 })
+  if (t < 1.35) return Object.assign(o, { hd: 0.75, hy: 6, eye: 0, mouth: 0.9, lean: 6, hat: 6, lx: -14, ly: -6, rx: 14, ry: -6 })
+  if (t < 2.7) return Object.assign(o, up, { face: -1, hd: 0.3, brow: 0.9, lx: -10, ly: -5, rx: 6, ry: t > 1.9 ? -42 : -8 })
+  if (t < 4.0) return Object.assign(o, up, { x: 12, lx: 6, ly: -14, rx: t > 3.35 ? 30 : 16, ry: t > 3.35 ? -14 : -20, hd: 0.15, lean: 3 })
+  if (t < 4.7) return Object.assign(o, up, { x: 2, lean: -5, hd: -0.18, brow: 1, mouth: 0.5, lx: -14, ly: -20, rx: 15, ry: -20 })
+  if (t < 8.0) {
+    // knead, slap, and once a throw into the air
+    const k = t < 7.1 ? Math.abs(Math.sin(((t - 4.85) / 0.7) * Math.PI)) : 0, toss = bump(t, 7.15, 7.75)
+    return Object.assign(o, up, { x: 0, face: 1, hd: 0.28 - toss * 0.75, lean: 3 - k * 4, hy: 1.5 - k * 3, lx: 5, ly: -5 - k * 13 - toss * 22, rx: 19, ry: -5 - k * 13 - toss * 22, brow: 0.2 + toss })
+  }
+  if (t < 9.8) {
+    const k = clamp((t - 8.6) / 0.6) - clamp((t - 9.3) / 0.4)
+    return Object.assign(o, up, { x: 0 + k * 8, lx: -10 + k * 9, ly: -11, rx: 9 + k * 10, ry: -14, peel: 1, pa: 0, lean: k * 6, hd: 0.12 })
+  }
+  if (t < 12.3) return Object.assign(o, up, { x: -4, lx: -9, ly: -14, rx: t > 10.4 && t < 11.1 ? 4 : 9, ry: t > 10.4 && t < 11.1 ? -40 : -15, hd: t > 11 ? 0.42 : 0.05, lean: t > 11 ? 9 : 0, x: t > 11 ? 6 : -4, brow: t > 11 ? 1 : 0.3, mouth: t > 11 ? 0.12 : 0 })
+  if (t < 13.6) {
+    const k = clamp((t - 12.4) / 0.6) - clamp((t - 13.05) / 0.4)
+    return Object.assign(o, up, { x: 0 + k * 8, lx: -10 + k * 9, ly: -11, rx: 9 + k * 10, ry: -14, peel: 1, pa: 0, lean: k * 6, hd: 0.12 })
+  }
+  if (t < 15.5) {
+    const k = clamp((t - 13.8) / 1.1)
+    return Object.assign(o, up, { x: 8 + k * 34, lx: -6 + k * 6, ly: -14, rx: 14 + k * 8, ry: -17 - k * 3, peel: 1, pa: -0.3 - k * 0.1, lean: k * 8, hd: -0.05, brow: 0.8 })
+  }
+  // done: he leans on the counter beside the cat, and strokes her now and then
+  const s = sim.v.breath % 7
+  const eat = sim.dusk.on && s > 3.4 && s < 4.6
+  return Object.assign(o, up, { x: -4, face: sim.dusk.on ? 1 : -1, lean: sim.dusk.on ? 3 : -4, lx: -17 + (s < 2.2 ? Math.sin(s * 5) * 3 : 0), ly: s < 2.2 && !sim.dusk.on ? -13 : -5, rx: eat ? 5 : 11, ry: eat ? -29 : -6, hd: 0.08 + 0.05 * Math.sin(sim.v.breath * 0.7), mouth: 0.05, brow: 0.6 })
+}
+
+// ---- the widow. a: the hand with the lantern, b: the other. Facing +x; drawn mirrored
+function widowPose(sim) {
+  const w = sim.widow, br = Math.sin(sim.v.breath * 1.2)
+  if (!w.awake) return { lean: 0, hd: 0.34, ax: 6, ay: -27, bx: 3, by: -31, eye: 0, sit: sim.dusk.on && w.q < -29 ? 1 : 0, loaf: 1 }
+  const o = { lean: 0.5, hd: -0.05, ax: 15, ay: -36 + br * 0.6, bx: 4, by: -30, eye: 1, sit: 0, loaf: 1 }
+  if (w.out && !w.met) {
+    o.ay = -47 + br // she holds the light up, so that it can be seen
+    o.hd = 0.08
+    o.lean = 1.5
+  }
+  if (w.met) Object.assign(o, { ax: 11, ay: -49, bx: 18, by: -25, hd: 0.3, lean: 2.5 })
+  if (sim.dusk.on && w.q < -29) Object.assign(o, { sit: 1, ax: -11, ay: -37, bx: 12, by: -33, hd: 0.22 + br * 0.02, lean: 2.4 })
+  return o
+}
+
+// ---- the fisherman
+function fisherPose(sim) {
+  const f = sim.fisher, br = Math.sin(sim.v.breath * 1.1), T = (f.life || 0) % 11
+  const seen = sim.widow.out && sim.widow.awake
+  if (sim.dusk.on && f.q <= 3.5) return { sit: 1, lean: 1.5, hd: 0.06 + br * 0.03, ax: 12, ay: -35, bx: 7, by: -36, eye: 1, bag: 0, look: 0 }
+  if (f.up < 0.35) {
+    // he sits with his back to the empty place, his net over his knee, and now and then looks round at it
+    const look = T > 7 && T < 9.4 ? 1 : 0
+    return { sit: 1, lean: 1 + br * 0.4, hd: look ? -0.2 : 0.2, ax: 11 + (look ? 0 : Math.sin(sim.v.breath * 2.4) * 2), ay: -37, bx: 14, by: -35 - (look ? 0 : Math.max(0, Math.sin(sim.v.breath * 2.4)) * 5), eye: 1, bag: 0, look: seen ? 1 : look }
+  }
+  const o = { sit: 0, lean: 2 + f.up, hd: -0.12, ax: 5, ay: -46, bx: 4, by: -28, eye: 1, bag: 1, look: 0 }
+  if (sim.widow.met) Object.assign(o, { bx: 18, by: -46, lean: 1.5, hd: -0.3 })
+  else if (!seen) o.hd = -0.05
+  return o
+}
+return { catPose, BAKE, bakerPose, widowPose, fisherPose }
+})()
+const { SAVE, CAT_AT, CAT_END, catSeg, catPoint, wayPoint, STEP_Q, FISHER_START, ANSWERS, Sim } = (() => {
+// The rules. No drawing, no sound, no page: input in, numbers and events out, at a fixed rate.
+
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v)
+const ease = (v, to, rate, dt) => v + (to - v) * (1 - Math.exp(-rate * dt))
+const SAVE = 2
+const NEWS = new Set(['down', 'answer', 'window', 'lamp', 'eyes', 'head', 'rise', 'mrr', 'land', 'shutter', 'tickle'])
+
+// ---- the ways ---------------------------------------------------------------------------------------------------------
+
+const CAT_AT = [0]
+for (let i = 1; i < CATWAY.length; i++) CAT_AT[i] = CAT_AT[i - 1] + Math.hypot(CATWAY[i].x - CATWAY[i - 1].x, CATWAY[i].y - CATWAY[i - 1].y)
+const CAT_END = CAT_AT[CATWAY.length - 1]
+const SILL = CATWAY.length - 2 // the last piece: along the baker's sill
+function catSeg(s) {
+  let i = 0
+  while (i < CATWAY.length - 2 && s >= CAT_AT[i + 1]) i++
+  return i
+}
+function catPoint(s) {
+  const i = catSeg(s), a = CATWAY[i], b = CATWAY[i + 1], u = clamp((s - CAT_AT[i]) / (CAT_AT[i + 1] - CAT_AT[i]))
+  return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, i, u }
+}
+
+// From the widow's doorstep down the harbour steps. q is the distance from the door.
+const WAY = [[DOOR.x, 611], [252, 626], [56, 776]]
+const WAY1 = Math.hypot(WAY[1][0] - WAY[0][0], WAY[1][1] - WAY[0][1])
+const WAY2 = Math.hypot(WAY[2][0] - WAY[1][0], WAY[2][1] - WAY[1][1])
+function wayPoint(q) {
+  if (q < 0) return { x: WAY[0][0] - q, y: WAY[0][1] }
+  if (q > WAY1 + WAY2) return { x: WAY[2][0] - (q - WAY1 - WAY2), y: WAY[2][1] }
+  const a = q < WAY1 ? 0 : 1, u = a ? (q - WAY1) / WAY2 : q / WAY1
+  return { x: WAY[a][0] + (WAY[a + 1][0] - WAY[a][0]) * u, y: WAY[a][1] + (WAY[a + 1][1] - WAY[a][1]) * u }
+}
+const STEP_Q = (WAY2 * STEP_W) / (252 - 56) // one stair, along the way
+const FISHER_START = WAY1 + ((252 - (STEPS.x0 + 5.5 * STEP_W)) / (252 - 56)) * WAY2
+// where the two sit down in the end
+const HOME_W = -30, HOME_F = 3
+const FISHER_FAR = WAY1 + WAY2 + 76 // out of the picture, on the landing
+const BASKET0 = 182, BASKET1 = 326
+
+// ---- what answers the night --------------------------------------------------------------------------------------------
+// Each is dark when its own spot is dark. after: how long the dark has to lie there first.
+const ANSWERS = [
+  { id: 'moon', x: 112, y: 88, after: 0.4 },
+  { id: 'shoot', x: 216, y: 66, after: 0.7 },
+  { id: 'bats', x: 84, y: 158, after: 0.3 },
+  { id: 'owl', x: 372, y: 126, after: 0.35 },
+  { id: 'moths', x: 290, y: 236, after: 0.5 },
+  { id: 'gull', x: 388, y: 616, after: 0.3 },
+  { id: 'pipe', x: 366, y: 212, after: 0.7 },
+  { id: 'snore', x: 168, y: 368, after: 0.4 },
+  { id: 'mouse', x: 112, y: 612, after: 0.5 },
+  { id: 'rattle', x: 108, y: 500, after: 0.3 }, // he snores, and the shutter shakes
+  { id: 'candle', x: 344, y: 554, after: 0.4 },
+  { id: 'eyes', x: 26, y: 596, after: 0.5 },
+  { id: 'worms', x: 330, y: 670, after: 0.2 },
+  { id: 'crab', x: 96, y: 752, after: 0.3 },
+  { id: 'boat', x: 322, y: 790, after: 0.2 },
+  { id: 'fish', x: 176, y: 812, after: 0.6 },
+  { id: 'jelly', x: 60, y: 822, after: 0.3 },
+]
+
+class Sim {
+  constructor({ version = 'a', seed = 1, save = null, opening = true } = {}) {
+    this.version = version
+    this.seed = seed >>> 0 || 1
+    this.events = []
+    this.queue = []
+    this.time = 0
+    this.night = { on: false, held: 0, vr: 0, closing: 0, lift: false, taken: false }
+    this.idle = 0 // how long nobody has touched
+    this.touches = 0
+    this.cat = { state: 'sleep', s: 0, wake: 0, dark: 0, counted: false, flip: 1, t: 0, jump: null, still: 0, gone: 0, up: false, dir: -1, speed: 0 }
+    this.baker = { t: 0, awake: false, stage: 0, open: false }
+    this.bread = { at: 0, x: BASKET0, swing: 0 } // at: 0 none, 1 on the line, 2 with the widow
+    this.widow = { t: 0, q: 0, out: false, awake: false, met: 0 }
+    this.fisher = { q: FISHER_FAR, here: false, up: 1, awake: true, frozen: 0 }
+    this.dusk = { on: false, t: 0, x: 206, y: 420 }
+    this.ready = false
+    this.hint = null
+    this.learnt = { press: 0, slide: 0 }
+    this.stuck = 0
+    this.calm = 0
+    this.swell = 0
+    this.lamps = LAMPS.map(() => 0)
+    this.lampT = LAMPS.map(() => 0)
+    this.windows = WINDOWS.map(() => 0)
+    this.windowT = WINDOWS.map(() => 0)
+    this.answers = ANSWERS.map(() => ({ k: 0, t: 0, seen: 0 }))
+    // every number that is drawn between two steps
+    this.v = { nx: 290, ny: 270, nr: 0, open: 0, dr: 0, catX: 0, catY: 0, catFace: -1, gait: 0, run: 0, tail: 0, basketX: BASKET0, swing: 0, wx: 0, wy: 0, wStep: 0, wWalk: 0, wFace: -1, fx: 0, fy: 0, fStep: 0, fLive: 1, fWalk: 0, fFace: -1, door: 0, shutter: 0, up: 0, mid: 0, down: 0, attic: 0, lantern: 0, oven: 0, smoke: 0, breath: 0, day: 0, wash: 0, sneeze: 0, flicker: 0, hold: 0 }
+    this.opening = opening
+    if (!opening) this.cat.wake = 2 // somebody who knows her: she gets up at the first touch
+    if (save) this.load(save)
+    this.prev = this.v
+    this.stepFisher(0)
+    this.pose(1)
+    this.prev = { ...this.v }
+  }
+
+  random() {
+    this.seed = (this.seed + 0x6d2b79f5) >>> 0
+    let t = this.seed
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  emit(type, data) {
+    if (NEWS.has(type)) this.calm = 0
+    this.events.push({ type, ...data })
+  }
+
+  // ---- input: where the thumb is, in points of the picture
+  down(x, y) {
+    this.queue.push(['down', x, y])
+  }
+  move(x, y) {
+    this.queue.push(['move', x, y])
+  }
+  up() {
+    this.queue.push(['up'])
+  }
+  cancel() {
+    this.queue.push(['cancel'])
+  }
+
+  input() {
+    const n = this.night
+    for (const [what, x, y] of this.queue) {
+      if (what === 'down') {
+        if (n.on && n.lift) this.ended() // the tap before this one was so short that it is still closing
+        n.on = true
+        n.held = 0
+        n.lift = false
+        n.taken = false
+        n.vr = 0
+        this.v.nr = Math.max(this.v.nr * 0.5, this.dusk.on ? K.R_DAY * 0.5 : this.version === 'b' ? K.B_START : K.R_START)
+        this.v.nx = this.prev.nx = x
+        this.v.ny = this.prev.ny = y - liftAt(y)
+        this.touches++
+        this.idle = 0
+        this.cat.counted = false
+        this.emit('down')
+      } else if (what === 'move') {
+        if (n.on && !n.lift) {
+          this.v.nx = x
+          this.v.ny = y - liftAt(y)
+          if (Math.hypot(x - (this.lastX ?? x), y - (this.lastY ?? y)) > 12) this.calm = 0
+        }
+      } else if (n.on && !n.lift) {
+        n.lift = true
+        n.taken = what === 'cancel'
+      }
+    }
+    this.queue.length = 0
+  }
+
+  // Is this spot in the dark? edge: how far inside it has to be.
+  dark(x, y, edge = 0) {
+    const v = this.v, d = Math.hypot(x - v.nx, y - v.ny)
+    if (this.dusk.on) return Math.hypot(x - this.dusk.x, y - this.dusk.y) < v.dr - edge && !(v.nr > 12 && d < v.nr + edge)
+    return v.nr > 12 && d < v.nr - edge
+  }
+
+  get stage() {
+    if (this.dusk.on) return 'dusk'
+    if (this.ready) return 'ready'
+    if (this.widow.out) return 'steps'
+    if (this.bread.at === 2) return 'house'
+    if (this.bread.at === 1) return 'line'
+    if (this.baker.stage) return 'baker'
+    return this.cat.up ? 'cat' : 'open'
+  }
+
+  step() {
+    const dt = K.STEP
+    Object.assign(this.prev, this.v)
+    this.time += dt
+    this.input()
+    this.stepNight(dt)
+    this.stepLights(dt)
+    this.stepCat(dt)
+    this.stepBaker(dt)
+    this.stepBread(dt)
+    this.stepWidow(dt)
+    this.stepFisher(dt)
+    this.stepMeeting(dt)
+    this.stepHint(dt)
+    this.pose(dt)
+  }
+
+  stepNight(dt) {
+    const n = this.night, v = this.v
+    if (n.on && n.lift && n.held >= K.MIN_HOLD) this.ended()
+    if (n.on) {
+      n.held += dt
+      this.swell = this.ready && !this.dusk.on ? this.swell + dt : 0
+      if (this.ready && !this.dusk.on && this.swell > 3 && v.nr > 760) {
+        // he holds on: then the dusk comes to his thumb
+        this.lifted()
+        n.on = false
+        n.closing = 0
+        return
+      }
+      if (this.version === 'b' && !this.dusk.on) {
+        const to = K.B_START + (K.B_FULL - K.B_START) * Math.min(1, n.held / K.B_TIME) ** K.B_POW
+        v.nr = Math.max(to, ease(v.nr, to, 14, dt))
+      } else {
+        const to = this.dusk.on ? K.R_DAY : K.R + 6 * this.swell + K.SWELL * this.swell ** 2
+        n.vr += ((to - v.nr) * K.SPRING - n.vr * K.DAMP) * dt
+        v.nr += n.vr * dt
+      }
+      v.open = ease(v.open, 1, 16, dt)
+    } else {
+      this.idle += dt
+      this.swell = 0
+      const t = this.version === 'b' ? K.B_CLOSE : K.CLOSE
+      v.nr = Math.max(0, v.nr - (n.closing / t) * dt * (0.45 + 1.1 * (1 - v.nr / Math.max(1, n.closing))))
+      v.open = ease(v.open, 0, 12, dt)
+    }
+    v.hold = n.on ? n.held : 0
+    if (this.dusk.on) {
+      this.dusk.t += dt
+      const u = clamp(this.dusk.t / K.DUSK_TIME)
+      v.dr = (this.dusk.r || 0) + 960 * u * u * (1.6 - 0.6 * u)
+    }
+  }
+
+  ended() {
+    const n = this.night
+    n.on = false
+    n.closing = this.v.nr
+    this.idle = 0
+    this.emit(n.taken ? 'taken' : 'up')
+    if (!n.taken) this.lifted()
+  }
+  // He has lifted his thumb himself.
+  lifted() {
+    if (this.ready && !this.dusk.on) {
+      this.dusk.on = true
+      this.dusk.t = 0
+      this.dusk.x = this.v.nx
+      this.dusk.y = this.v.ny
+      this.dusk.r = this.v.nr
+      this.v.dr = this.prev.dr = this.v.nr
+      this.v.nr = this.prev.nr = 0
+      this.emit('dusk')
+    }
+  }
+
+  stepLights(dt) {
+    LAMPS.forEach((l, i) => {
+      const d = this.dark(l.x, l.y, -4)
+      this.lampT[i] = d ? this.lampT[i] + dt : 0
+      if (d && this.lampT[i] >= 0.1 && this.lampT[i] - dt < 0.1) this.emit('lamp', { x: l.x, y: l.y, i })
+      // a lamp stutters before it burns
+      const t = this.lampT[i], on = !d ? 0 : t < 0.1 ? 0 : t < 0.17 ? 0.7 : t < 0.24 ? 0.25 : 1
+      this.lamps[i] = ease(this.lamps[i], on, d ? 26 : 9, dt)
+    })
+    WINDOWS.forEach((w, i) => {
+      const d = this.dark(w.x, w.y, 2), delay = 0.1 + ((i * 7) % 5) * 0.07
+      this.windowT[i] = d ? this.windowT[i] + dt : Math.max(0, this.windowT[i] - dt * 2 > 0 ? Math.min(this.windowT[i], 0.6) - dt * 2 : 0)
+      const t = this.windowT[i]
+      if (d && t >= delay && t - dt < delay) this.emit('window', { x: w.x, y: w.y, note: w.note, far: w.far })
+      this.windows[i] = ease(this.windows[i], d && t > delay ? 1 : 0, d ? 9 : 7, dt)
+    })
+    ANSWERS.forEach((a, i) => {
+      const s = this.answers[i], d = this.dark(a.x, a.y, 6)
+      s.wait = d ? (s.wait || 0) + dt : 0
+      // in the end they come one after another
+      const on = d && (s.on || s.wait > (this.dusk.on ? 2 + ((i * 5) % 17) * 2.2 : a.after))
+      if (on && !s.on) {
+        s.seen++
+        this.emit('answer', { id: a.id, x: a.x, y: a.y })
+      }
+      s.on = on
+      if (on) s.t += dt
+      s.k = ease(s.k, on ? 1 : 0, on ? 5 : 7, dt)
+      if (!on && s.k < 0.01) s.t = 0
+    })
+    const v = this.v
+    v.wash += dt
+    v.breath += dt
+    v.day = this.dusk.on ? 0 : ease(v.day, this.night.on ? 0 : 1, 6, dt)
+    // what the afternoon asks for: one lamp that wants to be on
+    const want = this.askLamp()
+    let f = 0
+    if (want >= 0 && !this.night.on && !this.dusk.on) {
+      const t = this.idle % 2.7
+      if (this.idle > 0.8 || this.touches === 0) f = t < 0.09 ? 1 : t < 0.2 ? 0.2 : t < 0.42 ? 0.95 : t < 0.5 ? 0.3 : t < 0.95 ? 0.95 - (t - 0.5) * 2 : 0
+    }
+    v.flicker = ease(v.flicker, f, 40, dt)
+    this.flickerLamp = want
+  }
+  askLamp() {
+    const s = this.stage
+    if (s === 'open') return 0
+    if (s === 'baker') return this.baker.t < BAKE.done ? 1 : -1
+    if (s === 'line' || s === 'house' || s === 'steps' || s === 'ready') return 2
+    return -1
+  }
+
+  // ---- the cat
+  stepCat(dt) {
+    const c = this.cat, v = this.v
+    const p = catPoint(c.s)
+    const body = c.jump ? { x: v.catX, y: v.catY } : p
+    const lies = this.dark(body.x, body.y - 14, 4), v0 = this.v
+    // the night has run away from her, but not far: she runs after it
+    const chase = !lies && c.up && this.night.on && !this.dusk.on && c.state !== 'sleep' && c.state !== 'rise' && (c.lost || 0) < K.CAT_CHASE && Math.hypot(body.x - v0.nx, body.y - 14 - v0.ny) < v0.nr + K.CAT_REACH
+    c.lost = lies ? 0 : (c.lost || 0) + dt
+    const dark = lies || chase
+    c.t += dt
+    c.dark = dark ? c.dark + dt : 0
+    c.gone = dark ? 0 : c.gone + dt
+
+    if (!c.up) {
+      // the first evening: eyes, head, up
+      if (dark && c.dark >= K.EYE) {
+        if (!c.counted) {
+          c.counted = true
+          c.from = c.wake
+          c.wake = Math.min(3, Math.floor(c.wake) + 1)
+          c.since = 0
+          this.emit(c.wake === 1 ? 'eyes' : c.wake === 2 ? 'head' : 'rise')
+        }
+        c.since = (c.since || 0) + dt
+        if (c.wake === 1 && c.since > K.HEAD) {
+          c.wake = 2
+          this.emit('head')
+        }
+        if (c.wake === 2 && c.since > (c.from ? K.HEAD : K.RISE)) {
+          c.wake = 3
+          this.emit('rise')
+        }
+        c.state = c.wake === 1 ? 'eyes' : c.wake === 2 ? 'head' : 'rise'
+        if (c.wake === 3) {
+          c.up = true
+          c.t = 0
+        }
+      } else if (!dark && c.state !== 'sleep' && c.gone > 0.12) {
+        c.state = 'sleep'
+        if (c.counted && !this.night.taken) {
+          c.flip = -c.flip
+          this.emit('turn')
+        }
+      }
+      return
+    }
+    if (c.jump) return this.catJump(dt)
+    if (c.state === 'rise') {
+      if (!dark && c.gone > 0.25) this.catSleep()
+      else if (c.t > K.STRETCH) this.catState('stand')
+      return
+    }
+    if (!dark) {
+      if (c.state !== 'sleep' && c.gone > 0.3) this.catSleep()
+      c.speed = ease(c.speed, 0, 14, dt)
+      return
+    }
+    if (c.state === 'sleep') {
+      if (c.dark > 0.18) {
+        this.catState('stand')
+        this.emit('mrr')
+      }
+      return
+    }
+    if (c.s >= CAT_END && !this.dusk.on) return this.catState('sill', true)
+
+    // where the night wants her
+    let to
+    if (this.dusk.on) to = this.dusk.t > 9 ? 6 : c.s
+    else if (p.i === SILL) to = CAT_END
+    else {
+      // down is easy; up again she does not go
+      let first = catSeg(c.s)
+      while (first > 0 && CATWAY[first - 1].go !== 'jump') first--
+      to = Math.max(this.catTarget(), CAT_AT[first])
+    }
+    let d = to - c.s, dir = Math.sign(d) || 1
+    // at the edge of a jump she looks down; and if it is dark enough below she goes by herself
+    const node = CAT_AT.indexOf(c.s), below = CATWAY[node + 1]
+    if (!this.dusk.on && node > 0 && CATWAY[node].go === 'jump' && Math.abs(d) < 0.01) {
+      c.speed = 0
+      if (c.state !== 'peer') this.catState('peer')
+      c.dir = Math.sign(below.x - p.x) || c.dir
+      if (c.t > 0.9 && this.dark(below.x, below.y - 6, 0)) to = CAT_AT[node + 1]
+      else return
+    }
+    d = to - c.s
+    dir = Math.sign(d) || 1
+    const going = CAT_AT.includes(to) ? Math.abs(d) > 0.01 : c.state === 'walk' ? Math.abs(d) > K.CAT_NEAR : Math.abs(d) > K.CAT_FAR
+    if (!going) {
+      c.speed = ease(c.speed, 0, 12, dt)
+      this.catStep(dt, c, dir)
+      if (c.state === 'walk') this.catState('stand')
+      if (c.state === 'stand' && c.t > 1.1) {
+        this.catState('sit')
+        const n = this.nextOnWay() // she sits facing where she means to go
+        if (!this.dusk.on && Math.abs(n.x - v.catX) > 3) c.dir = Math.sign(n.x - v.catX)
+      }
+      return
+    }
+    // a jump lies ahead?
+    const here = catSeg(c.s), at = CAT_AT.indexOf(c.s)
+    if (at >= 0) {
+      const seg = dir > 0 ? at : at - 1
+      if (seg >= 0 && CATWAY[seg].go === 'jump') {
+        const land = CATWAY[dir > 0 ? at + 1 : at - 1]
+        c.speed = 0
+        if (this.dark(land.x, land.y - 6, 0)) {
+          const from = CATWAY[at]
+          c.jump = { from, to: land, s: CAT_AT[dir > 0 ? at + 1 : at - 1], t: 0 }
+          this.catState('crouch')
+          if (Math.abs(land.x - from.x) > 3) c.dir = Math.sign(land.x - from.x)
+        } else if (c.state !== 'peer') this.catState('peer')
+        return
+      }
+    }
+    const seg = at >= 0 && dir < 0 ? at - 1 : here
+    const a = CATWAY[seg], b = CATWAY[seg + 1], look = Math.sign((b.x - a.x) * dir)
+    const nx = p.x + look * 6
+    // just before a jump into the dark she does not mind the last few steps
+    const over = CATWAY[dir > 0 ? seg + 2 : seg - 1], leap = CATWAY[dir > 0 ? seg + 1 : seg - 1]?.go === 'jump'
+    const nearly = over && leap && Math.hypot((dir > 0 ? b : a).x - p.x, (dir > 0 ? b : a).y - p.y) < 60 && this.dark(over.x, over.y - 6, 0)
+    if (lies && !nearly && !this.dark(nx, p.y - 10, K.CAT_EDGE)) {
+      // the night ends here: she waits at its edge and looks where she would go
+      c.speed = ease(c.speed, 0, 16, dt)
+      c.dir = look
+      if (c.state === 'walk') this.catState('peer')
+      else if (c.state !== 'peer' && c.state !== 'sit') this.catState('peer')
+      return
+    }
+    if (c.dir !== look) {
+      c.dir = look
+      c.speed *= 0.3
+    }
+    if (c.state !== 'walk') this.catState('walk')
+    const want = !lies && !this.dusk.on ? K.CAT_RUN : this.dusk.on || p.i === SILL ? K.CAT_WALK : clamp(Math.abs(d) * 1.5 + 6, K.CAT_WALK * 0.7, K.CAT_RUN)
+    c.speed = ease(c.speed, want, 7, dt)
+    this.catStep(dt, c, dir)
+  }
+  catStep(dt, c, dir) {
+    const seg = CAT_AT.indexOf(c.s) >= 0 && dir < 0 ? Math.max(0, CAT_AT.indexOf(c.s) - 1) : catSeg(c.s)
+    if (CATWAY[seg].go === 'jump') return
+    const before = c.s
+    c.s = clamp(c.s + dir * c.speed * dt, CAT_AT[seg], CAT_AT[seg + 1])
+    const went = Math.abs(c.s - before)
+    c.walked = (c.walked || 0) + went
+    const run = clamp((c.speed - 60) / 60), reach = (2 * (8 + run * 5)) / 0.62
+    const g0 = this.v.gait
+    this.v.gait += went / reach
+    if (Math.floor(g0 * 4) !== Math.floor(this.v.gait * 4)) this.emit('paw', { x: this.v.catX })
+    if (seg === SILL && !this.baker.awake && !this.baker.stage && catPoint(c.s).x < SHOP.x0 + 34) {
+      this.baker.stage = 1
+      this.emit('tickle')
+    }
+    if (c.s >= CAT_END) {
+      c.speed = 0
+      this.catState('sill')
+      this.emit('sill')
+    }
+  }
+  catState(s, quiet) {
+    if (this.cat.state === s && quiet) return
+    this.cat.state = s
+    this.cat.t = 0
+  }
+  catSleep() {
+    this.cat.speed = 0
+    this.catState('sleep')
+    this.emit('lie')
+  }
+  catJump(dt) {
+    const c = this.cat, j = c.jump
+    j.t += dt
+    if (j.t < K.CROUCH) return
+    if (c.state !== 'jump') {
+      this.catState('jump')
+      this.emit('leap', { up: j.to.y < j.from.y })
+    }
+    if (j.t >= K.CROUCH + K.JUMP) {
+      c.s = j.s
+      c.jump = null
+      c.landed = 1
+      if (c.s >= CAT_AT[SILL] - 1 && !this.baker.open) {
+        // she is on the sill: up goes the shutter
+        this.baker.open = true
+        this.emit('shutter')
+      }
+      this.catState('stand')
+      this.emit('land')
+    }
+  }
+  catTarget() {
+    const { nx, ny } = this.v, c = this.cat
+    let best = c.s, cost = 1e9
+    const consider = (s, x, y) => {
+      // a little keener on what lies ahead than on where she has been
+      const k = Math.hypot(nx - x, ny - y + 12) + Math.abs(s - c.s) * 0.1 - (s > c.s + 1 ? 18 : 0)
+      if (k < cost) [cost, best] = [k, s]
+    }
+    for (let i = 0; i < CATWAY.length - 1; i++) {
+      if (CATWAY[i].go === 'jump') continue
+      const a = CATWAY[i], b = CATWAY[i + 1], len = CAT_AT[i + 1] - CAT_AT[i]
+      const t = clamp(((nx - a.x) * (b.x - a.x) + (ny - a.y + 12) * (b.y - a.y)) / (len * len))
+      const s = CAT_AT[i] + t * len, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t
+      consider(s, x, y)
+    }
+    CATWAY.forEach((n, i) => consider(CAT_AT[i], n.x, n.y))
+    // the sill counts as one place, and so do the two ledges on the way
+    if (best >= CAT_AT[SILL]) return CAT_END
+    for (const s of CAT_AT) if (Math.abs(s - best) < 16) return s
+    return best
+  }
+
+  // ---- the baker
+  stepBaker(dt) {
+    const b = this.baker, dark = this.dark(92, 500, 12)
+    b.awake = b.stage > 0 && dark
+    this.v.shutter = ease(this.v.shutter, b.open ? 1 : 0, 5, dt)
+    if (!b.stage) return
+    if (b.awake && b.t < BAKE.done) {
+      const t0 = b.t
+      // once the loaf is on the line his work is done
+      b.t += dt
+      for (const e of BAKE.events) if (t0 < e.at && b.t >= e.at) this.emit(e.type)
+      if (t0 < BAKE.hang && b.t >= BAKE.hang) {
+        this.bread.at = 1
+        this.bread.swing = 1
+        this.stuck = 0
+      }
+    }
+    const v = this.v
+    const lit = b.t > BAKE.light ? (b.t < BAKE.light + 0.5 ? 0.6 : 1) : 0
+    v.oven = ease(v.oven, lit, 3.2, dt)
+    if (lit && (dark || this.dusk.on)) v.smoke += dt
+  }
+
+  stepBread(dt) {
+    const b = this.bread, v = this.v
+    if (b.at !== 1) return
+    const y = lineY(b.x) + 12
+    const go = this.dark(b.x + 5, y, 5)
+    b.speed = ease(b.speed || 0, go ? K.BASKET : 0, go ? 3 : 8, dt)
+    const x0 = b.x
+    b.x = Math.min(BASKET1, b.x + b.speed * dt)
+    if (Math.floor(x0 / 9) !== Math.floor(b.x / 9)) this.emit('pulley')
+    const pull = (b.speed - (b.last || 0)) / dt
+    b.last = b.speed
+    b.sv = (b.sv || 0) + (-(b.sa || 0) * 60 - (b.sv || 0) * 1.6 - pull * 0.02) * dt
+    if (!this.night.on && this.idle % 2.7 < dt) b.sv += 0.5
+    b.sa = (b.sa || 0) + b.sv * dt
+    v.swing = b.sa
+    v.basketX = b.x
+    if (b.x >= BASKET1) {
+      b.at = 2
+      this.stuck = 0
+      this.emit('arrive')
+    }
+  }
+
+  // ---- the widow: her light comes down through the house, then the door opens
+  stepWidow(dt) {
+    const w = this.widow, v = this.v
+    if (this.bread.at === 2 && !w.out) {
+      const t = w.t
+      const place = t < 1.9 ? HWIN.up : t < 2.8 ? HWIN.mid : t < 3.9 ? HWIN.down : { x: DOOR.x, y: 566 }
+      if (this.dark(place.x, place.y, -2)) {
+        w.t += dt
+        const at = (k, type) => t < k && w.t >= k && this.emit(type)
+        at(0.25, 'lightup')
+        at(1.9, 'stair')
+        at(2.8, 'stair')
+        at(3.9, 'latch')
+        at(4.1, 'doorOpen')
+        if (w.t >= 5) {
+          w.out = true
+          this.stuck = 0
+          this.emit('out')
+        }
+      }
+    }
+    const t = w.t, home = w.out || t > 0
+    // while the bread is on its way she stands upstairs and looks out for it
+    v.up = ease(v.up, this.bread.at === 1 ? 0.85 : this.bread.at === 2 && t < 1.9 ? 1 : w.out ? 0.75 : 0, 5, dt)
+    v.mid = ease(v.mid, home && t > 1.7 && t < 2.9 ? 1 : w.out ? 0.4 : 0, 6, dt)
+    v.down = ease(v.down, home && t > 2.7 && t < 9 ? 1 : 0, 5, dt)
+    v.attic = ease(v.attic, w.met > 0 ? 1 : 0, 3, dt)
+    v.door = ease(v.door, t > 4.1 ? 1 : 0, 5, dt)
+    if (!w.out) {
+      w.awake = t > 4.1
+      const k = clamp((t - 4.2) / 0.8), p = wayPoint(0)
+      v.wx = p.x + 3 * (1 - k)
+      v.wy = p.y - 7 * (1 - k)
+      v.wWalk = k > 0 && k < 1 ? 1 : 0
+      v.wStep = k * 1.2
+      v.lantern = ease(v.lantern, k > 0 ? 1 : 0, 6, dt)
+      return
+    }
+    const p = wayPoint(w.q)
+    w.awake = this.dark(p.x, p.y - 34, 4)
+    v.lantern = ease(v.lantern, w.awake ? 1 : 0, 6, dt)
+    let sp = 0
+    const f = this.fisher
+    if (this.dusk.on) {
+      if (w.awake && this.dusk.t > 1.6 && w.q > HOME_W) {
+        sp = -K.WIDOW * 0.8
+      }
+    } else if (w.awake && f.q - w.q > K.MEET - 4 && this.time) {
+      const n = wayPoint(w.q + 5)
+      if (this.dark(n.x, n.y - 34, 18) && (w.wait = (w.wait || 0) + dt) > 0.9) sp = K.WIDOW
+    }
+    w.speed = ease(w.speed || 0, sp, 7, dt)
+    const q0 = w.q
+    w.q = clamp(w.q + w.speed * dt, HOME_W, 300)
+    v.wStep += Math.abs(w.q - q0) / 21
+    v.wWalk = ease(v.wWalk, Math.abs(w.speed) > 4 ? 1 : 0, 8, dt)
+    if (Math.floor((v.wStep - Math.abs(w.q - q0) / 21) * 2) !== Math.floor(v.wStep * 2)) this.emit('step', { who: 'widow' })
+    const n = wayPoint(w.q)
+    v.wx = n.x
+    v.wy = n.y
+    v.wFace = ease(v.wFace, this.dusk.on && Math.abs(w.speed) > 4 ? 1 : -1, 9, dt)
+  }
+
+  // ---- the fisherman, who needs the light
+  stepFisher(dt) {
+    const f = this.fisher, w = this.widow, v = this.v
+    if (!f.here) {
+      if (this.bread.at < 1) return
+      f.here = true // the bread hangs on the line: he comes home from the boats
+    }
+    const p = wayPoint(f.q)
+    const nearLamp = w.out && w.awake && f.q - w.q < K.LANTERN
+    f.awake = this.dusk.on || !this.dark(p.x, p.y - 34, -8) || nearLamp
+    const calls = w.out && w.awake
+    v.fLive = f.awake ? 1 : 0
+    if (!f.awake) {
+      if (!f.frozen) this.emit('freeze')
+      f.frozen += dt
+      return // like a picture: not one of his numbers changes
+    }
+    if (f.frozen) this.emit('thaw')
+    f.frozen = 0
+    f.life = (f.life || 0) + dt
+    const comes = f.q > FISHER_START + 0.5
+    if (calls || this.ready || comes) f.up = clamp(f.up + dt / 0.9)
+    else f.up = clamp(f.up - dt / 0.7)
+    let sp = 0
+    if (this.dusk.on) {
+      if (this.dusk.t > 2.2 && f.q > HOME_F && f.q - w.q > 21) sp = -K.FISHER * 0.8
+    } else if (f.up >= 1 && (comes || calls) && f.q - w.q > K.MEET - 4) {
+      const n = wayPoint(f.q - 4)
+      if (!this.dark(n.x, n.y - 34, -8) || nearLamp) sp = -K.FISHER * (calls || !comes ? 1 : Math.min(1, 0.3 + (f.q - FISHER_START) / 30))
+    }
+    f.speed = ease(f.speed || 0, sp, 8, dt)
+    f.q += f.speed * dt
+    const s0 = v.fStep
+    v.fStep = (FISHER_START - f.q) / (2 * STEP_Q)
+    if (Math.floor(s0 * 2) !== Math.floor(v.fStep * 2)) this.emit('step', { who: 'fisher' })
+    v.fWalk = ease(v.fWalk, Math.abs(f.speed) > 4 ? 1 : 0, 8, dt)
+    const n = wayPoint(f.q)
+    v.fx = n.x
+    v.fy = n.y
+    v.fFace = ease(v.fFace, this.dusk.on || this.ready || comes || (calls && f.up > 0.6) ? 1 : -1, 15, dt)
+  }
+
+  stepMeeting(dt) {
+    const w = this.widow, f = this.fisher
+    if (!w.out || this.dusk.on) return
+    if (f.q - w.q <= K.MEET + 1 || w.met) {
+      const before = w.met
+      if (w.awake || before > K.MEET_TIME) w.met = Math.min(9, w.met + dt)
+      if (!before && w.met) this.emit('meet')
+      if (!this.ready && w.met >= K.MEET_TIME) {
+        this.ready = true
+        this.emit('ready')
+      }
+    }
+  }
+
+  // ---- hints: a finger that shows the movement, in the place where it is meant
+  stepHint(dt) {
+    const c = this.cat, n = this.night, stage = this.stage
+    this.stuck += dt
+    this.calm += dt
+    if (n.on && !(this.calm > 0.02)) [this.lastX, this.lastY] = [this.v.nx, this.v.ny + liftAt(this.v.ny + K.LIFT)]
+    const p = catPoint(c.s)
+    let h = null
+    if (stage === 'open') {
+      const wait = !this.opening ? K.HINT_LATE : this.touches === 0 ? K.HINT_PRESS : K.HINT_AGAIN
+      if (!n.on && this.idle > wait) h = { kind: 'press', x: p.x, y: p.y - 14 }
+      else if (n.on && !c.dark && this.calm > K.HINT_CALM) h = { kind: 'press', x: p.x, y: p.y - 14 }
+    } else if (stage === 'cat') {
+      if ((c.walked || 0) - (this.mark || 0) > 26) {
+        this.mark = c.walked
+        this.stuck = 0
+      }
+      const next = this.nextOnWay()
+      const first = this.opening && (c.walked || 0) < 60, down = p.i >= 1 && c.s <= CAT_AT[3] + 2
+      const wait = first ? K.HINT_SLIDE : down && this.opening ? K.HINT_CALM - 1.5 : K.HINT_LATE * 0.7
+      if (c.state !== 'rise' && !c.jump && this.stuck > wait && (n.on ? c.gone === 0 && this.calm > wait : this.idle > (first ? 1.2 : 4))) h = { kind: 'slide', x: p.x, y: p.y - 14, x2: next.x, y2: next.y - 14 }
+    } else if (!n.on && this.idle > K.HINT_LATE) {
+      if (stage === 'baker') h = { kind: 'press', x: 96, y: 498 }
+      if (stage === 'line') h = { kind: 'slide', x: this.bread.x, y: lineY(this.bread.x) + 10, x2: BASKET1, y2: lineY(BASKET1) + 10 }
+      if (stage === 'house') h = this.widow.t < 1.9 ? { kind: 'press', x: HWIN.up.x, y: HWIN.up.y } : { kind: 'press', x: 290, y: 556 }
+      if (stage === 'steps') h = { kind: 'press', x: v2(this.v.wx + 6), y: v2(this.v.wy - 44) }
+    }
+    const old = this.hint
+    if (h && old && old.kind === h.kind && Math.hypot(old.x - h.x, old.y - h.y) < 4) {
+      old.t += dt
+      old.k = ease(old.k, 1, 6, dt)
+    } else if (h && (!old || old.k < 0.05)) this.hint = { ...h, t: 0, k: 0 }
+    else if (old) {
+      old.t += dt
+      old.k = ease(old.k, 0, 12, dt)
+      if (old.k < 0.03) this.hint = null
+    }
+  }
+  nextOnWay() {
+    const c = this.cat, i = catSeg(c.s)
+    if (CATWAY[i].go === 'walk') {
+      const left = CAT_AT[i + 1] - c.s
+      if (left > 14) return catPoint(Math.min(CAT_AT[i + 1], c.s + 92))
+      return CATWAY[Math.min(CATWAY.length - 1, i + 2)]
+    }
+    return CATWAY[Math.min(CATWAY.length - 1, i + 1)]
+  }
+
+  // Every joint goes softly to where its pose wants it.
+  pose(dt) {
+    const v = this.v, c = this.cat
+    if (c.jump && c.jump.t >= K.CROUCH) {
+      const j = c.jump, u = clamp((j.t - K.CROUCH) / K.JUMP), h = 16 + Math.max(0, j.from.y - j.to.y) * 0.25
+      v.catX = j.from.x + (j.to.x - j.from.x) * u
+      v.catY = j.from.y + (j.to.y - j.from.y) * u * (j.to.y > j.from.y ? 0.35 + 0.65 * u : 1) - h * 4 * u * (1 - u)
+    } else {
+      const p = catPoint(c.s)
+      v.catX = p.x
+      v.catY = p.y
+    }
+    c.landed = Math.max(0, (c.landed || 0) - dt * 5)
+    const face = c.up ? c.dir : c.flip * -1
+    v.catVY = c.jump ? (v.catY - this.prev.catY) / K.STEP : 0
+    v.catFace = dt === 1 ? face : ease(v.catFace, face, 16, dt)
+    v.run = ease(v.run, clamp((c.speed - 60) / 60), 6, dt)
+    v.tail += dt * (c.state === 'walk' ? 1.5 : c.state === 'peer' ? 2.2 : 0.7)
+    const set = (key, P, rate) => {
+      for (const k in P) v[key + k] = dt === 1 || v[key + k] === undefined ? P[k] : ease(v[key + k], P[k], rate, dt)
+    }
+    set('c_', catPose(this), c.state === 'jump' || c.state === 'crouch' ? 20 : c.state === 'sleep' ? 5 : 9)
+    set('b_', bakerPose(this), 11)
+    set('w_', widowPose(this), 7)
+    if (v.fLive !== 0) set('f_', fisherPose(this), 7)
+  }
+
+  // ---- keeping the place
+  save() {
+    const { cat, baker, bread, widow, fisher, dusk } = this
+    return { v: SAVE, opening: this.opening, version: this.version, touches: this.touches, ready: this.ready, cat: { s: cat.jump ? cat.jump.s : cat.s, up: cat.up, wake: cat.wake, flip: cat.flip, dir: cat.dir, walked: cat.walked || 0 }, baker: { t: baker.t, stage: baker.stage, open: baker.open }, bread: { at: bread.at, x: bread.x }, widow: { t: widow.t, q: widow.q, out: widow.out, met: widow.met }, fisher: { q: fisher.q, up: fisher.up, here: fisher.here }, dusk: dusk.on }
+  }
+  load(s) {
+    if (!s || s.v !== SAVE) return
+    const num = (x, d) => (Number.isFinite(x) ? x : d)
+    this.touches = num(s.touches, 0)
+    this.ready = !!s.ready
+    this.opening = s.opening !== false
+    Object.assign(this.cat, { s: clamp(num(s.cat?.s, 0), 0, CAT_END), up: !!s.cat?.up, wake: num(s.cat?.wake, 0), flip: s.cat?.flip === -1 ? -1 : 1, dir: s.cat?.dir === 1 ? 1 : -1, walked: num(s.cat?.walked, 0) })
+    this.mark = this.cat.walked
+    Object.assign(this.baker, { t: num(s.baker?.t, 0), stage: s.baker?.stage ? 1 : 0, open: !!(s.baker?.open || s.baker?.stage) })
+    Object.assign(this.bread, { at: num(s.bread?.at, 0), x: clamp(num(s.bread?.x, BASKET0), BASKET0, BASKET1) })
+    Object.assign(this.widow, { t: num(s.widow?.t, 0), q: num(s.widow?.q, 0), out: !!s.widow?.out, met: num(s.widow?.met, 0) })
+    Object.assign(this.fisher, { q: num(s.fisher?.q, FISHER_FAR), up: num(s.fisher?.up, 0), here: !!s.fisher?.here })
+    this.v.basketX = this.bread.x
+    this.v.oven = this.baker.t > BAKE.light ? 1 : 0
+    this.v.shutter = this.baker.open ? 1 : 0
+    this.v.door = this.widow.t > 4.1 ? 1 : 0
+    if (s.dusk) {
+      this.dusk.on = true
+      this.dusk.t = 60
+      this.v.dr = 1200
+      this.widow.q = HOME_W
+      this.fisher.q = HOME_F
+      this.fisher.here = true
+      this.fisher.up = 1
+      this.cat.s = 6
+      this.cat.dir = -1
+    }
+  }
+}
+const v2 = (x) => Math.round(x)
+return { SAVE, CAT_AT, CAT_END, catSeg, catPoint, wayPoint, STEP_Q, FISHER_START, ANSWERS, Sim }
+})()
+const { DAY, NIGHT, LAMP, clamp, lerp, smooth, rng, rgb, css, mixc, nightOf, lampOf, Painter, makeCanvas } = (() => {
+// Drawing helpers shared by every picture. Everything here is seeded, so the three paintings of the street
+// (afternoon, night, lamplight) get exactly the same edges.
+const DAY = 0
+const NIGHT = 1
+const LAMP = 2
+
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v)
+const lerp = (a, b, t) => a + (b - a) * t
+const smooth = (a, b, v) => {
+  const t = clamp((v - a) / (b - a))
+  return t * t * (3 - 2 * t)
+}
+
+function rng(seed) {
+  let a = (seed * 2654435761) >>> 0 || 1
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const rgbCache = new Map()
+function rgb(hex) {
+  let c = rgbCache.get(hex)
+  if (!c) {
+    const n = parseInt(hex.slice(1), 16)
+    c = [n >> 16, (n >> 8) & 255, n & 255]
+    rgbCache.set(hex, c)
+  }
+  return c
+}
+const css = (c, a = 1) => (a >= 1 ? `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})` : `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`)
+const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+
+// Moonlight: brightness goes onto a ramp of blues, and a little of the thing's own colour stays.
+const RAMP = [[0, [5, 8, 26]], [0.3, [14, 23, 58]], [0.55, [27, 43, 90]], [0.78, [52, 78, 134]], [0.92, [96, 126, 178]], [1, [158, 184, 220]]]
+function nightOf(c) {
+  const l = (c[0] * 0.3 + c[1] * 0.55 + c[2] * 0.15) / 255
+  let i = 1
+  while (i < RAMP.length - 1 && RAMP[i][0] < l) i++
+  const [l0, a] = RAMP[i - 1], [l1, b] = RAMP[i]
+  const r = mixc(a, b, clamp((l - l0) / (l1 - l0)))
+  return mixc(r, [c[0] * 0.36, c[1] * 0.36, c[2] * 0.52], 0.3)
+}
+// Lamplight: the thing's own colour, seen by a flame.
+const lampOf = (c) => [Math.min(255, c[0] * 1.02 + 12), Math.min(255, c[1] * 0.74 + 4), c[2] * 0.42]
+
+class Painter {
+  constructor(g, mode) {
+    this.g = g
+    this.m = mode
+  }
+  // The colour of a thing in this light. A night colour can be given where the ramp is not enough.
+  rgb(day, night) {
+    if (this.m === DAY) return rgb(day)
+    if (this.m === LAMP) return lampOf(rgb(day))
+    return night ? rgb(night) : nightOf(rgb(day))
+  }
+  c(day, night, a = 1) {
+    return css(this.rgb(day, night), a)
+  }
+  path(pts, wob = 0.5, close = true) {
+    const p = new Path2D()
+    const n = pts.length
+    for (let i = 0; i < (close ? n : n - 1); i++) {
+      const a = pts[i], b = pts[(i + 1) % n]
+      if (!i) p.moveTo(a[0], a[1])
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const k = wob ? Math.max(1, Math.round(len / 16)) : 1
+      if (k > 1) {
+        const r = rng(((a[0] * 13.7 + a[1] * 7.3 + b[0] * 3.1 + b[1] * 11.9) | 0) + 999)
+        const nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len
+        for (let j = 1; j < k; j++) {
+          const t = (j + (r() - 0.5) * 0.4) / k, o = (r() - 0.5) * 2 * wob
+          p.lineTo(lerp(a[0], b[0], t) + nx * o, lerp(a[1], b[1], t) + ny * o)
+        }
+      }
+      if (i < n - 1 || !close) p.lineTo(b[0], b[1])
+    }
+    if (close) p.closePath()
+    return p
+  }
+  poly(pts, fill, wob = 0.5) {
+    const p = this.path(pts, wob)
+    this.g.fillStyle = fill
+    this.g.fill(p)
+    return p
+  }
+  rect(x0, y0, x1, y1, fill, wob = 0.5) {
+    return this.poly([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], fill, wob)
+  }
+  ell(x, y, rx, ry, fill, rot = 0) {
+    const g = this.g
+    g.fillStyle = fill
+    g.beginPath()
+    g.ellipse(x, y, rx, ry, rot, 0, 7)
+    g.fill()
+  }
+  line(pts, col, w = 1, wob = 0.3) {
+    const g = this.g
+    g.strokeStyle = col
+    g.lineWidth = w
+    g.lineCap = g.lineJoin = 'round'
+    g.stroke(this.path(pts, wob, false))
+  }
+  grad(x0, y0, x1, y1, ...stops) {
+    const k = this.g.createLinearGradient(x0, y0, x1, y1)
+    stops.forEach((s, i) => k.addColorStop(i / (stops.length - 1), s))
+    return k
+  }
+  inside(path, fn) {
+    const g = this.g
+    g.save()
+    g.clip(path)
+    fn(g)
+    g.restore()
+  }
+  // Brushed plaster: broad soft dabs, then fine grains.
+  mottle(path, x0, y0, x1, y1, seed, { dabs = 1, grains = 1, strength = 1 } = {}) {
+    const r = rng(seed), area = (x1 - x0) * (y1 - y0)
+    const dark = this.m === DAY ? [122, 66, 52] : this.m === NIGHT ? [3, 6, 30] : [90, 30, 0]
+    const light = this.m === DAY ? [255, 248, 226] : this.m === NIGHT ? [120, 154, 214] : [255, 214, 120]
+    this.inside(path, (g) => {
+      for (let i = 0; i < (area / 420) * dabs; i++) {
+        const x = lerp(x0, x1, r()), y = lerp(y0, y1, r()), w = 8 + r() * 26, h = 3 + r() * 9, up = r() < 0.5
+        this.ell(x, y, w, h, css(up ? light : dark, (0.025 + r() * 0.05) * strength), (r() - 0.5) * 0.7)
+      }
+      for (let i = 0; i < (area / 46) * grains; i++) {
+        const x = lerp(x0, x1, r()), y = lerp(y0, y1, r()), up = r() < 0.5, s = 0.5 + r() * 1.1
+        g.fillStyle = css(up ? light : dark, (0.08 + r() * 0.16) * strength)
+        g.fillRect(x, y, s * (1 + r()), s)
+      }
+    })
+  }
+  // A shadow of the low sun. Only the afternoon has it.
+  shade(pts, a = 0.3, wob = 0.3) {
+    if (this.m !== DAY) return
+    this.g.save()
+    this.g.globalCompositeOperation = 'multiply'
+    this.poly(pts, `rgba(134,92,140,${a})`, wob)
+    this.g.restore()
+  }
+  // Moonlight along an edge. Only the night has it.
+  rim(pts, a = 0.6, w = 1.1) {
+    if (this.m === NIGHT) this.line(pts, `rgba(176,204,246,${a})`, w, 0.4)
+    else if (this.m === DAY) this.line(pts, `rgba(255,246,218,${a * 0.75})`, w, 0.4)
+  }
+  glowDark(pts, a) {
+    if (this.m === NIGHT) this.poly(pts, `rgba(3,5,22,${a})`, 0.3)
+  }
+}
+
+function makeCanvas(w, h, kept = true) {
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.ceil(w))
+  c.height = Math.max(1, Math.ceil(h))
+  // Kept pictures live in main memory, so that they survive when a phone drops its graphics memory.
+  const g = c.getContext('2d', kept ? { willReadFrequently: true } : undefined)
+  return { c, g }
+}
+return { DAY, NIGHT, LAMP, clamp, lerp, smooth, rng, rgb, css, mixc, nightOf, lampOf, Painter, makeCanvas }
+})()
+const { windowDark, bars, door, paintStreet, lantern } = (() => {
+// The street, painted three times from the same shapes: afternoon, night, lamplight.
+
+const MOON = { x: 112, y: 88, r: 23 }
+
+function sky(p) {
+  const g = p.g
+  if (p.m === NIGHT) {
+    g.fillStyle = p.grad(0, TOP, 0, 340, '#050a24', '#0a1540', '#152761', '#2b4687')
+    g.fillRect(-20, TOP, W + 40, 420)
+    const r = rng(5)
+    // the pale band of far stars
+    for (let i = 0; i < 260; i++) {
+      const t = r(), x = lerp(150, 430, t) + (r() + r() - 1) * 46, y = lerp(250, -80, t) + (r() + r() - 1) * 30
+      p.ell(x, y, 6 + r() * 20, 3 + r() * 8, `rgba(120,150,225,${0.012 + r() * 0.022})`, -0.9)
+    }
+    for (let i = 0; i < 230; i++) {
+      const band = i < 120, t = r()
+      const x = band ? lerp(150, 430, t) + (r() + r() - 1) * 50 : r() * W
+      const y = band ? lerp(250, -80, t) + (r() + r() - 1) * 34 : TOP + r() * 300
+      const s = 0.4 + r() * r() * 1.0
+      g.fillStyle = `rgba(214,226,255,${0.2 + r() * 0.4})`
+      g.fillRect(x, y, s, s)
+    }
+    // the moon, full
+    const h = g.createRadialGradient(MOON.x, MOON.y, 10, MOON.x, MOON.y, 110)
+    h.addColorStop(0, 'rgba(198,214,255,.42)')
+    h.addColorStop(0.3, 'rgba(150,180,250,.15)')
+    h.addColorStop(1, 'rgba(120,150,240,0)')
+    g.fillStyle = h
+    g.fillRect(-20, TOP, 260, 280)
+    p.ell(MOON.x, MOON.y, MOON.r, MOON.r, '#f4efdc')
+    g.save()
+    g.beginPath()
+    g.arc(MOON.x, MOON.y, MOON.r, 0, 7)
+    g.clip()
+    p.ell(MOON.x + 9, MOON.y + 5, MOON.r, MOON.r + 2, 'rgba(255,252,238,.7)')
+    for (const [x, y, a, b] of [[-7, -6, 7, 5], [3, 4, 8, 6], [-9, 8, 5, 4], [9, -8, 4, 3], [0, -14, 5, 2.5]]) p.ell(MOON.x + x, MOON.y + y, a, b, 'rgba(178,182,206,.42)', 0.4)
+    g.restore()
+  } else {
+    const L = p.m === LAMP
+    g.fillStyle = L ? p.grad(0, TOP, 0, 340, '#241536', '#5b3040') : p.grad(0, TOP, 0, 320, '#a9ccd6', '#c9dfdc', '#eee6cd', '#fbe3b9')
+    g.fillRect(-20, TOP, W + 40, 420)
+    if (L) return
+    const s = g.createRadialGradient(-30, 120, 10, -30, 120, 300)
+    s.addColorStop(0, 'rgba(255,240,196,.95)')
+    s.addColorStop(0.4, 'rgba(255,232,180,.4)')
+    s.addColorStop(1, 'rgba(255,232,180,0)')
+    g.fillStyle = s
+    g.fillRect(-20, TOP, W + 40, 420)
+    const r = rng(12)
+    for (const [cx, cy, n, sp] of [[250, 62, 34, 74], [330, 102, 20, 50], [96, 22, 16, 44]]) {
+      for (let i = 0; i < n; i++) {
+        const u = (r() + r() - 1) * sp
+        p.ell(cx + u, cy + (r() - 0.5) * 9 + Math.abs(u) * 0.05, 9 + r() * 22, 2 + r() * 4.5, `rgba(255,251,238,${0.1 + r() * 0.17})`, -0.05)
+      }
+    }
+  }
+}
+
+function roof(p, pts, col, seed, { rows = 6, tile = 9 } = {}) {
+  // pts: ridge left, ridge right, eave right, eave left
+  const [a, b, c, d] = pts, g = p.g, r = rng(seed)
+  const path = p.poly(pts, p.c(col), 0.4)
+  p.inside(path, () => {
+    for (let i = rows - 1; i >= 0; i--) {
+      const t0 = i / rows, t1 = (i + 1) / rows
+      const y0 = lerp(a[1], d[1], t0), y1 = lerp(a[1], d[1], t1)
+      const xl = Math.min(a[0], d[0]) - 6, xr = Math.max(b[0], c[0]) + 6
+      for (let x = xl + (i % 2) * tile * 0.5; x < xr; x += tile) {
+        const k = r(), base = p.rgb(col), l = p.m === NIGHT ? [92, 122, 178] : p.m === LAMP ? [255, 190, 90] : [255, 214, 160], dk = p.m === NIGHT ? [4, 7, 26] : p.m === LAMP ? [60, 18, 0] : [104, 40, 44]
+        const t = k < 0.5 ? dk : l, amt = Math.abs(k - 0.5) * 0.42
+        g.fillStyle = css([lerp(base[0], t[0], amt), lerp(base[1], t[1], amt), lerp(base[2], t[2], amt)])
+        g.beginPath()
+        g.moveTo(x, y0 - 1)
+        g.lineTo(x + tile, y0 - 1)
+        g.lineTo(x + tile, y1 - 1)
+        g.quadraticCurveTo(x + tile * 0.5, y1 + 4.2, x, y1 - 1)
+        g.fill()
+        g.strokeStyle = p.m === DAY ? 'rgba(88,34,44,.34)' : p.m === NIGHT ? 'rgba(2,4,20,.6)' : 'rgba(70,20,0,.4)'
+        g.lineWidth = 0.8
+        g.beginPath()
+        g.moveTo(x + tile, y1 - 2)
+        g.quadraticCurveTo(x + tile * 0.5, y1 + 4.2, x, y1 - 2)
+        g.stroke()
+        if (p.m === NIGHT && r() < 0.34) {
+          g.strokeStyle = `rgba(150,184,238,${0.12 + r() * 0.3})`
+          g.beginPath()
+          g.moveTo(x + 1.5, y1 - 0.6)
+          g.quadraticCurveTo(x + tile * 0.4, y1 + 2.6, x + tile * 0.62, y1 + 2.2)
+          g.stroke()
+        } else if (p.m !== NIGHT) r()
+      }
+    }
+    g.fillStyle = p.m === NIGHT ? p.grad(a[0], 0, b[0], 0, 'rgba(110,146,214,.2)', 'rgba(20,30,70,.18)') : p.grad(a[0], 0, b[0], 0, 'rgba(255,222,150,.26)', 'rgba(110,40,70,.12)')
+    g.fillRect(Math.min(a[0], d[0]), a[1], Math.max(b[0], c[0]), d[1] - a[1])
+  })
+  return path
+}
+
+function ridgeTiles(p, x0, x1, y, col) {
+  for (let x = x0; x < x1 - 2; x += 12) {
+    const w = Math.min(12.6, x1 - x)
+    p.poly([[x, y + 3.5], [x + 0.6, y - 2.2], [x + w - 1, y - 2.8], [x + w, y + 3.5]], p.c(col), 0)
+    p.line([[x + w - 0.6, y - 2], [x + w - 0.3, y + 3]], p.m === NIGHT ? 'rgba(2,4,20,.6)' : 'rgba(90,30,40,.45)', 0.8, 0)
+  }
+  p.rim([[x0, y - 2.6], [x1, y - 2.9]], 0.75, 1.2)
+}
+
+function chimney(p, x, y0, y1, w, col, night) {
+  const path = p.rect(x, y0, x + w, y1, p.c(col, night))
+  p.mottle(path, x, y0, x + w, y1, x | 0, { dabs: 2 })
+  p.rect(x - 2, y0 - 5, x + w + 2, y0 + 1, p.c('#8d5a4c'))
+  p.rect(x + w * 0.22, y0 - 13, x + w * 0.72, y0 - 5, p.c('#a5563f'))
+  p.rim([[x - 1, y0 - 5], [x + w + 1, y0 - 5]], 0.6)
+  p.rim([[x + 0.5, y0], [x + 0.5, y1]], 0.4)
+  p.shade([[x + w * 0.55, y0], [x + w, y0], [x + w, y1], [x + w * 0.55, y1]], 0.35)
+}
+
+function plaster(p, x0, y0, x1, y1, col, seed, { bricks = 3, damp = 1 } = {}) {
+  const base = p.rgb(col), k = p.m === NIGHT ? 0.72 : 0.9
+  const g = p.g
+  const path = p.poly([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], p.grad(x0, y0, x0 + (x1 - x0) * 0.35, y1, css(base), css([base[0] * k, base[1] * k, base[2] * (p.m === NIGHT ? 0.82 : k)])), 0.5)
+  p.mottle(path, x0, y0, x1, y1, seed)
+  const r = rng(seed + 77)
+  p.inside(path, () => {
+    for (let i = 0; i < bricks; i++) {
+      const bx = lerp(x0 + 6, x1 - 26, r()), by = lerp(y0 + 24, y1 - 24, r())
+      const pts = []
+      for (let a = 0; a < 9; a++) pts.push([bx + 11 + Math.cos(a * 0.7) * (9 + r() * 7), by + 7 + Math.sin(a * 0.7) * (5 + r() * 5)])
+      const patch = p.poly(pts, p.c('#b98a6c'), 0)
+      p.inside(patch, () => {
+        for (let row = 0; row < 6; row++) for (let c = 0; c < 5; c++) p.rect(bx - 6 + c * 9 + (row % 2) * 4.5, by - 6 + row * 5, bx + 2 + c * 9 + (row % 2) * 4.5, by - 2 + row * 5, p.c(r() < 0.5 ? '#c0694c' : '#a95a45'), 0)
+      })
+    }
+    if (damp) {
+      g.fillStyle = p.grad(0, y1 - 46, 0, y1, p.m === NIGHT ? 'rgba(4,8,30,0)' : 'rgba(110,84,76,0)', p.m === NIGHT ? 'rgba(4,8,30,.5)' : 'rgba(110,84,76,.3)')
+      g.fillRect(x0, y1 - 46, x1 - x0, 46)
+    }
+  })
+  p.rim([[x0 + 0.5, y0 + 2], [x0 + 0.5, y1]], 0.22)
+  return path
+}
+
+// A window as it looks when nobody has a light on.
+function windowDark(p, w) {
+  const x0 = w.x - w.w / 2, x1 = w.x + w.w / 2, y0 = w.y - w.h / 2, y1 = w.y + w.h / 2, g = p.g
+  if (w.far) {
+    const c = p.m === DAY ? 'rgba(104,110,130,.6)' : 'rgba(8,14,44,.7)'
+    if (w.arch) {
+      p.ell(w.x, y0 + w.w / 2, w.w / 2, w.w / 2, c)
+      p.rect(x0, y0 + w.w / 2, x1, y1, c, 0)
+    } else p.rect(x0, y0, x1, y1, c, 0)
+    return
+  }
+  if (w.round) {
+    p.ell(w.x, w.y, w.w / 2 + 2.6, w.h / 2 + 2.6, p.c('#f3e4c6'))
+    p.ell(w.x, w.y, w.w / 2, w.h / 2, '#0a1334')
+    p.line([[x0, w.y], [x1, w.y]], p.c('#e6d6b4'), 1.4, 0)
+    p.line([[w.x, y0], [w.x, y1]], p.c('#e6d6b4'), 1.4, 0)
+    return
+  }
+  if (w.shut) {
+    const s = w.w * 0.52
+    for (const [a, b] of [[x0 - s - 2, x0 - 2], [x1 + 2, x1 + s + 2]]) {
+      p.shade([[a + 3, y0 + 3], [b + 4, y0 + 3], [b + 4, y1 + 4], [a + 3, y1 + 4]], 0.24)
+      p.rect(a, y0 - 1, b, y1 + 1, p.c(w.shut), 0.3)
+      for (let y = y0 + 3; y < y1 - 1; y += 3.1) p.line([[a + 1.6, y], [b - 1.6, y]], p.m === NIGHT ? 'rgba(3,6,26,.45)' : 'rgba(40,40,60,.3)', 0.9, 0)
+      p.rim([[a, y0 - 1], [b, y0 - 1]], 0.4, 0.9)
+    }
+  }
+  p.rect(x0 - 2.4, y0 - 2.6, x1 + 2.4, y1 + 2.4, p.c('#f6ead0'), 0.2)
+  p.rect(x0, y0, x1, y1, p.m === DAY ? p.grad(x0, y0, x1, y1, '#8fa5ad', '#5d6f80', '#46566a') : p.m === NIGHT ? p.grad(x0, y0, x1, y1, '#1a2c60', '#0a1334') : '#4a2a20', 0)
+  if (p.m === DAY) p.poly([[x0, y1 - 4], [x1 - 4, y0], [x1, y0], [x1, y0 + 5], [x0 + 3, y1], [x0, y1]], 'rgba(255,250,230,.2)', 0)
+  if (p.m === NIGHT) p.poly([[x0, y1 - 8], [x1 - 7, y0], [x1 - 3, y0], [x0, y1 - 3]], 'rgba(150,182,240,.16)', 0)
+  bars(p, w)
+  p.shade([[x0, y0], [x1, y0], [x1, y0 + 4], [x0 + 3, y0 + 4], [x0 + 3, y1], [x0, y1]], 0.4)
+  p.rect(x0 - 5, y1 + 1.6, x1 + 5, y1 + 5, p.c('#e6d2ae'), 0.2)
+  p.shade([[x0 - 4, y1 + 5], [x1 + 5, y1 + 5], [x1 + 9, y1 + 10], [x0 + 1, y1 + 10]], 0.28)
+  p.rim([[x0 - 5, y1 + 1.6], [x1 + 5, y1 + 1.6]], 0.5)
+  if (w.box) {
+    p.rect(x0 - 3, y1 + 1, x1 + 3, y1 + 11, p.c('#8c5a3e'), 0.3)
+    const r = rng(41)
+    for (let i = 0; i < 26; i++) p.ell(lerp(x0 - 4, x1 + 4, r()), y1 + 1 - r() * 6, 2.4 + r() * 2, 1.6 + r(), p.c(r() < 0.5 ? '#4f7d4e' : '#6a9458'), r() * 3)
+  }
+  g.lineWidth = 1
+}
+function bars(p, w) {
+  const x0 = w.x - w.w / 2, x1 = w.x + w.w / 2, y0 = w.y - w.h / 2, y1 = w.y + w.h / 2, c = p.c('#f0e2c4')
+  p.line([[w.x, y0], [w.x, y1]], c, 1.7, 0)
+  p.line([[x0, w.y - w.h * 0.14], [x1, w.y - w.h * 0.14]], c, 1.4, 0)
+}
+
+function far(p) {
+  const g = p.g, D = p.m === DAY
+  // the hill behind the town
+  p.poly([[-20, 214], [40, 190], [110, 172], [180, 178], [250, 160], [330, 176], [430, 158], [430, 340], [-20, 340]], D ? '#cdc4ab' : p.c('#a79f94', '#14244f'), 1)
+  const r = rng(31)
+  for (let i = 0; i < 60; i++) p.ell(lerp(-10, 420, r()), 186 + r() * 40, 5 + r() * 9, 3 + r() * 4, D ? `rgba(140,150,112,${0.12 + r() * 0.2})` : `rgba(10,20,58,${0.15 + r() * 0.25})`)
+  const box = (x0, x1, y, c, rc, n) => {
+    p.rect(x0, y, x1, 345, D ? c : p.c(c, n || '#2c478a'), 0.4)
+    p.rim([[x0 + 0.6, y + 2], [x0 + 0.6, 300]], 0.3, 1)
+    p.glowDark([[x1 - 9, y], [x1, y], [x1, 345], [x1 - 9, 345]], 0.22)
+    p.poly([[x0 - 3, y + 1], [(x0 + x1) / 2 - (x1 - x0) * 0.24, y - 13], [(x0 + x1) / 2 + (x1 - x0) * 0.24, y - 13], [x1 + 3, y + 1]], D ? rc : p.c(rc, '#182a60'), 0.4)
+    p.rim([[(x0 + x1) / 2 - (x1 - x0) * 0.24, y - 13], [(x0 + x1) / 2 + (x1 - x0) * 0.24, y - 13]], 0.75, 1.1)
+    p.shade([[x1 - 7, y], [x1, y], [x1, 345], [x1 - 7, 345]], 0.18)
+  }
+  box(136, 186, 206, '#ecd3ae', '#cf9078', '#34529a')
+  box(190, 216, 194, '#e3bfa0', '#c4846f')
+  box(214, 264, 204, '#f0dfc0', '#cb8b72', '#345096')
+  box(256, 292, 224, '#e2c7ab', '#c08470')
+  box(102, 140, 222, '#ddc0a2', '#c58a74')
+  // the chapel
+  p.rect(74, 146, 95, 345, D ? '#ead8b8' : p.c('#ead8b8', '#263d7c'), 0.3)
+  p.poly([[71, 147], [84.5, 112], [98, 147]], D ? '#b9796a' : p.c('#b9796a', '#182a60'), 0.3)
+  p.shade([[88, 146], [95, 146], [95, 345], [88, 345]], 0.22)
+  p.line([[84.5, 112], [84.5, 102]], D ? '#8b6a62' : p.c('#8b6a62'), 1.2, 0)
+  p.line([[81.5, 105.5], [87.5, 105.5]], D ? '#8b6a62' : p.c('#8b6a62'), 1.2, 0)
+  p.rim([[71, 147], [84.5, 112]], 0.6)
+  p.rim([[74.4, 148], [74.4, 250]], 0.35)
+  for (const w of WINDOWS) if (w.far) windowDark(p, w)
+  // haze between the hill and the street
+  g.fillStyle = D ? p.grad(0, 170, 0, 330, 'rgba(255,238,204,.05)', 'rgba(255,230,190,.5)') : p.grad(0, 170, 0, 330, 'rgba(60,92,170,0)', 'rgba(52,84,160,.2)')
+  g.fillRect(-20, 150, W + 40, 190)
+}
+
+function yard(p) {
+  // what is seen in the gap in the afternoon: the back of the upper lane, a wall, a small tree
+  const D = p.m === DAY
+  windowDark(p, { x: 262, y: 368, w: 20, h: 30, shut: '#5d8f8a' })
+  windowDark(p, { x: 258, y: 436, w: 22, h: 30 })
+  windowDark(p, { x: 304, y: 368, w: 20, h: 30, shut: '#5d8f8a' })
+  windowDark(p, { x: 306, y: 436, w: 22, h: 30 })
+  p.shade([[214, 420], [252, 446], [252, 606], [214, 606]], 0.3)
+  const wall = plaster(p, 210, 536, 398, 608, '#dcb58e', 71, { bricks: 3 })
+  p.rect(208, 530, 400, 538, p.c('#b96f52'), 0.5)
+  p.rim([[208, 530], [400, 530]], 0.5)
+  p.shade([[210, 538], [398, 538], [398, 543], [214, 543]], 0.3)
+  // ivy over the wall
+  const r = rng(8)
+  for (let i = 0; i < 90; i++) {
+    const t = r(), x = 340 + r() * 56, y = 526 + t * t * 58
+    p.ell(x, y, 2.6 + r() * 2.6, 2 + r() * 2, D ? css(rgb(r() < 0.5 ? '#6f8f58' : '#8aa565'), 0.95) : p.c('#5e7f50'), r() * 3)
+  }
+  p.inside(wall, () => p.shade([[214, 538], [240, 538], [300, 610], [214, 610]], 0.22))
+  // the doorstep that leads to nothing, with its flower pot
+  doorstep(p)
+}
+
+function doorstep(p) {
+  const x = DOOR.x
+  p.poly([[x - 25, 600], [x + 25, 600], [x + 28, 607], [x - 28, 607]], p.c('#efe0c2'), 0.3)
+  p.poly([[x - 28, 607], [x + 28, 607], [x + 28, 613], [x - 28, 613]], p.c('#c4ab8a'), 0.3)
+  p.rim([[x - 25, 600], [x + 25, 600]], 0.7)
+  p.shade([[x - 26, 613], [x + 28, 613], [x + 40, 618], [x - 16, 618]], 0.3)
+}
+
+function washing(p) {
+  // the line is there day and night; the washing itself moves and is drawn live
+  const pts = []
+  for (let i = 0; i <= 14; i++) {
+    const x = lerp(LINE.x0, LINE.x1, i / 14)
+    pts.push([x, lineY(x)])
+  }
+  p.line(pts, p.c('#6d5548', '#8ea8dc'), 1.6, 0)
+  p.rect(LINE.x0 - 2, LINE.y0 - 4, LINE.x0 + 4, LINE.y0 + 3, p.c('#6d5548'), 0)
+}
+
+// The house that is there only at night.
+function nightHouse(p) {
+  const h = NHOUSE, mid = (h.x0 + h.x1) / 2, g = p.g
+  const gable = [[h.x0, h.eave], [mid, h.peak], [h.x1, h.eave]]
+  g.save()
+  plaster(p, h.x0, h.eave - 2, h.x1, h.y1, '#cdb4c6', 91, { bricks: 2 })
+  const gp = p.poly(gable, p.c('#cdb4c6'), 0.4)
+  p.mottle(gp, h.x0, h.peak, h.x1, h.eave, 92)
+  // timber
+  const beam = p.c('#6b4450', '#101b45')
+  p.rect(h.x0 + 2, h.eave - 3, h.x1 - 2, h.eave + 3, beam, 0.4)
+  p.rect(h.x0 + 2, 508, 296, 513, beam, 0.4)
+  p.rect(320, 508, h.x1 - 2, 513, beam, 0.4)
+  p.line([[h.x0 + 4, 506], [h.x0 + 34, 426]], beam, 4, 0.4)
+  p.line([[mid - 40, h.eave - 4], [mid - 18, 402]], beam, 3.4, 0.4)
+  p.line([[mid + 40, h.eave - 4], [mid + 18, 402]], beam, 3.4, 0.4)
+  p.rect(h.x0 + 1, h.eave, h.x0 + 6, h.y1, beam, 0.4)
+  p.rect(h.x1 - 6, h.eave, h.x1 - 1, h.y1, beam, 0.4)
+  // the roof's two slopes, seen edge on
+  for (const s of [-1, 1]) {
+    const ex = mid + s * (mid - h.x0 + 11), ey = h.eave + 9
+    p.poly([[mid, h.peak - 13], [ex, ey - 4], [ex - s * 3, ey + 5], [mid, h.peak + 3]], p.c('#7c4156', '#1b2757'), 0.4)
+    for (let i = 1; i < 11; i++) {
+      const t = i / 11, x = lerp(mid, ex, t), y = lerp(h.peak - 13, ey - 4, t)
+      p.line([[x, y], [x - s * 2.4, y + 11]], p.m === NIGHT ? 'rgba(3,5,22,.55)' : 'rgba(60,10,20,.4)', 1, 0)
+    }
+    p.rim([[mid, h.peak - 13], [ex, ey - 4]], s < 0 ? 0.95 : 0.4, 1.4)
+  }
+  p.line([[mid, h.peak - 13], [mid, h.peak - 25]], p.c('#58444c'), 1.6, 0)
+  p.ell(mid, h.peak - 26, 2.4, 2.4, p.c('#c9a35c'))
+  windowDark(p, HWIN.attic)
+  windowDark(p, HWIN.up)
+  windowDark(p, HWIN.mid)
+  windowDark(p, HWIN.down)
+  door(p, 0)
+  doorstep(p)
+  p.glowDark([[h.x0, h.eave + 3], [h.x1, h.eave + 3], [h.x1, h.eave + 9], [h.x0, h.eave + 12]], 0.4)
+  g.restore()
+}
+
+// The widow's door. open: 0 shut, 1 wide open.
+function door(p, open) {
+  const d = DOOR, x0 = d.x - d.w / 2, x1 = d.x + d.w / 2, g = p.g
+  p.rect(x0 - 4, d.y0 - 5, x1 + 4, d.y1 - 5, p.c('#f1e1c2', '#6d86b8'), 0.2)
+  const leafW = d.w * (1 - open * 0.8)
+  if (open > 0.01) {
+    g.fillStyle = p.grad(0, d.y0, 0, d.y1, '#ffd486', '#f7a94c', '#c96a2c')
+    g.fillRect(x0, d.y0, d.w, d.h || 75)
+    // the hall behind: a rail with a man's coat and cap, still hanging there, and the foot of a stair
+    p.rect(x0 + 4, 540, x1 - 2, 541.6, 'rgba(120,52,24,.8)', 0)
+    p.poly([[x1 - 13, 541], [x1 - 5, 541], [x1 - 3, 566], [x1 - 15, 566]], 'rgba(96,44,40,.85)', 0.2)
+    p.ell(x1 - 9, 538, 5, 2.6, 'rgba(96,44,40,.9)')
+    p.rect(x0, 594, x1, 601, 'rgba(120,52,24,.55)', 0)
+  }
+  // the leaf, turning on its left side
+  p.poly([[x0, d.y0], [x0 + leafW, d.y0 + open * 4], [x0 + leafW, d.y1 - 5 + open * 3], [x0, d.y1 - 5]], p.c('#a63f45', open > 0.3 ? '#4a2440' : '#3a2450'), 0.2)
+  for (let i = 1; i < 4; i++) p.line([[x0 + (leafW * i) / 4, d.y0 + 3], [x0 + (leafW * i) / 4, d.y1 - 7]], 'rgba(4,4,20,.4)', 1, 0)
+  p.ell(x0 + leafW - 4 * (1 - open * 0.7), 567, 1.7, 1.7, p.c('#e8c36a', '#c9b070'))
+}
+
+function bakery(p) {
+  const b = BAKERY, g = p.g
+  plaster(p, b.x0, b.eave - 6, b.x1, b.y1, '#f0dbb4', 21, { bricks: 3 })
+  // corner stones
+  for (let y = b.eave + 10, i = 0; y < b.y1 - 6; y += 14, i++) {
+    const w = i % 2 ? 9 : 13
+    p.rect(b.x0, y, b.x0 + w, y + 12, p.c('#d9b98c'), 0.4)
+    p.rect(b.x1 - w, y, b.x1, y + 12, p.c('#d2ae82'), 0.4)
+  }
+  // the shop: what is inside stands still too
+  const s = SHOP
+  p.rect(s.x0 - 6, s.y0 - 7, s.x1 + 6, s.y1 + 2, p.c('#3f7d79', '#17305a'), 0.4)
+  p.rim([[s.x0 - 6, s.y0 - 7], [s.x1 + 6, s.y0 - 7]], 0.6)
+  g.fillStyle = p.m === DAY ? p.grad(0, s.y0, 0, s.y1, '#5b4642', '#7d6252') : p.m === NIGHT ? p.grad(0, s.y0, 0, s.y1, '#0a1130', '#121c40') : p.grad(0, s.y0, 0, s.y1, '#8a4a22', '#b9682e')
+  g.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0)
+  // back wall: shelf with a few bowls, sacks
+  p.rect(s.x0 + 3, 484, s.x0 + 25, 486.5, p.c('#a57a55', '#26386c'), 0.2)
+  for (const [x, w, h] of [[53, 7, 6], [62, 6, 9]]) p.rect(x - w / 2, 484 - h, x + w / 2, 484, p.c('#c9a684', '#30457c'), 0.4)
+  // the oven: a brick arch with an iron door
+  const ox = 137, oy = 525
+  p.poly([[ox - 25, oy + 14], [ox - 25, 492], [ox - 16, 478], [ox, 473], [ox + 16, 478], [ox + 25, 492], [ox + 25, oy + 14]], p.c('#a8654c', '#1f2c58'), 0.4)
+  const br = rng(3)
+  for (let row = 0; row < 11; row++) for (let c = 0; c < 6; c++) {
+    const x = ox - 27 + c * 10 + (row % 2) * 5, y = 474 + row * 5.6
+    if (Math.hypot((x + 4 - ox) / 25, (y - 498) / 25) < 0.98 || (y > 498 && x > ox - 26 && x < ox + 18)) p.rect(x, y, x + 8.6, y + 4.4, p.c(br() < 0.5 ? '#b87358' : '#985844', br() < 0.5 ? '#2a3968' : '#243262'), 0)
+    else br()
+  }
+  p.poly([[ox - 14, 520], [ox - 14, 503], [ox - 9, 495], [ox, 492], [ox + 9, 495], [ox + 14, 503], [ox + 14, 520]], p.m === DAY ? '#2c2322' : '#060a1e', 0)
+  // counter and sill
+  p.rect(s.x0, s.counter, s.x1, s.y1, p.c('#c08f5e', '#2e447c'), 0.2)
+  p.rim([[s.x0, s.counter], [s.x1, s.counter]], 0.6)
+  p.shade([[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y0 + 9], [s.x0 + 14, s.y0 + 9], [s.x0 + 14, s.y1], [s.x0, s.y1]], 0.42)
+  p.rect(s.x0 - 11, s.y1 - 1, s.x1 + 11, s.y1 + 7, p.c('#eed9ae'), 0.4)
+  p.rim([[s.x0 - 11, s.y1 - 1], [s.x1 + 11, s.y1 - 1]], 0.8, 1.3)
+  p.shade([[s.x0 - 10, s.y1 + 7], [s.x1 + 11, s.y1 + 7], [s.x1 + 22, s.y1 + 19], [s.x0 + 2, s.y1 + 19]], 0.32)
+  p.glowDark([[s.x0 - 10, s.y1 + 7], [s.x1 + 11, s.y1 + 7], [s.x1 + 8, s.y1 + 15], [s.x0 - 4, s.y1 + 15]], 0.4)
+  // panels under the sill
+  for (let i = 0; i < 3; i++) {
+    const x = s.x0 + 2 + i * 40
+    p.rect(x, 556, x + 34, 594, p.c('#4d8c86', '#1b3560'), 0.4)
+    p.rect(x + 4, 560, x + 30, 590, p.c('#5f9f97', '#22406e'), 0.4)
+    p.rim([[x, 556], [x + 34, 556]], 0.35)
+  }
+  // the door with its small roof
+  const c = CANOPY
+  p.rect(172, 526, 206, 606, p.c('#f4e7c9'), 0.3)
+  p.rect(175, 530, 203, 606, p.c('#3f7d79', '#17305a'), 0.2)
+  p.rect(180, 536, 198, 562, p.m === DAY ? '#5a6a70' : '#0b1536', 0.2)
+  p.line([[189, 536], [189, 562]], p.c('#5f9f97'), 1.4, 0)
+  p.ell(199, 572, 1.6, 1.6, p.c('#e8c36a', '#c9b070'))
+  p.poly([[c.x0 + 5, c.y], [c.x1 - 3, c.y], [c.x1 + 3, c.y + 12], [c.x0 - 2, c.y + 12]], p.c('#b5573c'), 0.4)
+  for (let x = c.x0 + 6; x < c.x1; x += 8) p.line([[x, c.y + 1], [x - 1.5, c.y + 12]], p.m === NIGHT ? 'rgba(3,5,22,.5)' : 'rgba(90,30,40,.4)', 1, 0)
+  p.rim([[c.x0 + 5, c.y], [c.x1 - 3, c.y]], 0.9, 1.4)
+  p.shade([[c.x0, c.y + 12], [c.x1 + 2, c.y + 12], [c.x1 + 2, c.y + 30], [c.x0 + 16, c.y + 24]], 0.34)
+  p.rect(168, 603, 210, 608, p.c('#dcc7a2'), 0.3)
+  // roof
+  roof(p, [[b.x0 + 14, b.ridge], [b.x1 - 10, b.ridge], [b.x1 + 8, b.eave], [b.x0 - 8, b.eave]], '#b04f3e', 23, { rows: 4 })
+  ridgeTiles(p, b.x0 + 14, b.x1 - 10, b.ridge, '#c4644a')
+  p.rect(b.x0 - 9, b.eave - 1, b.x1 + 9, b.eave + 4, p.c('#7d5a4c', '#233667'), 0.3)
+  p.rim([[b.x0 - 9, b.eave - 1], [b.x1 + 9, b.eave - 1]], 0.5)
+  p.shade([[b.x0, b.eave + 4], [b.x1, b.eave + 4], [b.x1, b.eave + 17], [b.x0 + 10, b.eave + 13]], 0.4)
+  p.glowDark([[b.x0, b.eave + 4], [b.x1, b.eave + 4], [b.x1, b.eave + 12], [b.x0, b.eave + 10]], 0.45)
+  chimney(p, 186, 380, 413, 17, '#c98a6a', '#40548f')
+}
+
+function upper(p) {
+  const r0 = RIDGE
+  // the long house whose roof belongs to the cat
+  plaster(p, r0.x0 - 2, r0.eave - 8, r0.x1 + 4, 612, '#e0a071', 11, { bricks: 5, damp: 0 })
+  p.shade([[r0.x0, r0.eave], [r0.x1, r0.eave], [r0.x1, r0.eave + 20], [r0.x0 + 16, r0.eave + 14]], 0.42)
+  p.glowDark([[r0.x0, r0.eave], [r0.x1, r0.eave], [r0.x1, r0.eave + 12], [r0.x0, r0.eave + 12]], 0.5)
+  for (const w of WINDOWS) if (!w.far && w.y > 360 && w.x < 230) windowDark(p, w)
+  roof(p, [[r0.x0 + 6, r0.y], [r0.x1, r0.y], [r0.x1, r0.eave], [r0.x0 - 6, r0.eave]], '#c2683f', 13, { rows: 6, tile: 10 })
+  ridgeTiles(p, r0.x0 + 6, r0.x1, r0.y, '#d57d50')
+  p.rect(r0.x0 - 8, r0.eave - 1, r0.x1 + 2, r0.eave + 4, p.c('#8a6450', '#2a3e74'), 0.3)
+  p.rim([[r0.x0 - 8, r0.eave - 1], [r0.x1 + 2, r0.eave - 1]], 0.55)
+  // a skylight, left a little open
+  p.poly([[196, 300], [220, 300], [223, 318], [193, 318]], p.c('#e8d3a8'), 0.3)
+  p.poly([[198.5, 302], [217.5, 302], [220, 316], [196, 316]], p.m === DAY ? '#8fb0bb' : p.m === NIGHT ? '#0d1a45' : '#4a2a20', 0)
+  // the tower-like house on the left
+  const t = TOWER
+  plaster(p, t.x0, t.eave - 4, t.x1, 612, '#ecd0a0', 15, { bricks: 2, damp: 0 })
+  p.shade([[t.x0, t.eave], [t.x1, t.eave], [t.x1, t.eave + 14], [t.x0 + 14, t.eave + 10]], 0.4)
+  p.shade([[t.x1, t.eave + 20], [t.x1 + 34, r0.y + 34], [t.x1 + 34, r0.eave], [t.x1, r0.eave]], 0.26)
+  for (const w of WINDOWS) if (!w.far && w.x < 40) windowDark(p, w)
+  roof(p, [[t.x0 + 8, t.peak], [t.x1 - 16, t.peak], [t.x1 + 7, t.eave], [t.x0 - 4, t.eave]], '#b85f49', 17, { rows: 5 })
+  ridgeTiles(p, t.x0 + 8, t.x1 - 16, t.peak, '#c97052')
+  p.rect(t.x0, t.eave - 1, t.x1 + 7, t.eave + 3, p.c('#8a6450', '#2a3e74'), 0.3)
+  // the tall house on the right, with the lamp above the cat
+  const h = TALL
+  p.shade([[h.x0 - 2, 200], [h.x0, 200], [h.x0, 336], [h.x0 - 20, 336]], 0.12)
+  plaster(p, h.x0, h.eave - 4, h.x1, 612, '#cf7f63', 19, { bricks: 4, damp: 0 })
+  p.shade([[h.x0, h.eave], [h.x1, h.eave], [h.x1, h.eave + 18], [h.x0 + 18, h.eave + 13]], 0.42)
+  p.glowDark([[h.x0, h.eave], [h.x1, h.eave], [h.x1, h.eave + 12], [h.x0, h.eave + 12]], 0.5)
+  for (const w of WINDOWS) if (!w.far && w.x > 340) windowDark(p, w)
+  roof(p, [[h.x0 + 30, h.peak], [h.x1 + 10, h.peak], [h.x1 + 10, h.eave], [h.x0 - 9, h.eave]], '#a9503f', 29, { rows: 5 })
+  ridgeTiles(p, h.x0 + 30, h.x1, h.peak, '#bd6148')
+  p.rect(h.x0 - 10, h.eave - 1, h.x1, h.eave + 4, p.c('#7d5a4c', '#233667'), 0.3)
+  p.rim([[h.x0 - 10, h.eave - 1], [h.x1, h.eave - 1]], 0.55)
+  chimney(p, 384, 98, 140, 18, '#c08468')
+}
+
+function street(p) {
+  const g = p.g, r = rng(61), D = p.m === DAY, N = p.m === NIGHT
+  const path = p.poly([[-20, STREET], [W + 20, STREET], [W + 20, QUAY + 4], [-20, QUAY + 4]], D ? p.grad(0, STREET, 0, QUAY, '#c7a988', '#dcc3a0') : p.c('#b99c80', '#1b2b5c'), 0)
+  p.inside(path, () => {
+    let y = STREET
+    for (let row = 0; row < 5; row++) {
+      const h = 3 + row * 0.9
+      for (let x = -16 + (row % 2) * 6; x < W + 16; ) {
+        const w = 8 + r() * 6 + row, k = r()
+        const base = p.rgb(k < 0.33 ? '#cdb292' : k < 0.66 ? '#bfa180' : '#d9c3a2', N ? (k < 0.4 ? '#22366c' : k < 0.75 ? '#1b2b5a' : '#2b4380') : undefined)
+        p.poly([[x + 1, y + 0.4], [x + w - 1, y + 0.4], [x + w - 0.3, y + h * 0.6], [x + w - 1.4, y + h], [x + 1.4, y + h], [x + 0.3, y + h * 0.6]], css(base), 0)
+        const wet = r()
+        if (N && wet < 0.5) p.line([[x + 2, y + 1.2], [x + w * (0.4 + wet), y + 1]], `rgba(164,194,244,${0.2 + wet * 0.6})`, 0.9, 0)
+        x += w
+      }
+      y += h + 0.4
+    }
+  })
+  g.fillStyle = N ? 'rgba(3,6,26,.5)' : D ? 'rgba(134,92,110,.34)' : 'rgba(60,20,0,.3)'
+  g.fillRect(-20, STREET - 1, W + 40, 3)
+}
+
+function stone(p, x0, y0, x1, y1, seed, h = 15) {
+  const r = rng(seed), g = p.g, N = p.m === NIGHT
+  g.fillStyle = p.m === DAY ? '#8f7562' : p.m === NIGHT ? '#0a1232' : '#6a3a1c'
+  g.fillRect(x0, y0, x1 - x0, y1 - y0)
+  let row = 0
+  for (let y = y0; y < y1; y += h, row++) {
+    for (let x = x0 - (row % 2) * 14 - r() * 6; x < x1; ) {
+      const w = 22 + r() * 18, k = r(), low = (y - 640) / 150
+      const day = k < 0.3 ? '#bda186' : k < 0.6 ? '#ab8f77' : k < 0.85 ? '#c9b094' : '#b3917a'
+      const base = p.rgb(day, N ? (k < 0.3 ? '#22356a' : k < 0.6 ? '#1b2b5a' : k < 0.85 ? '#2a3f78' : '#1f3062') : undefined)
+      const wet = 1 - Math.max(0, low) * 0.32
+      const xx = Math.max(x0, x + 0.8), xe = Math.min(x1, x + w - 0.8)
+      if (xe > xx + 1) {
+        const s = p.poly([[xx + 1.2, y + 0.8], [xe - 1, y + 0.6], [xe, y + 2], [xe, y + h - 2], [xe - 1.4, y + h - 0.6], [xx + 1, y + h - 0.8], [xx, y + h - 2], [xx, y + 2]], css([base[0] * wet, base[1] * wet, base[2] * (wet + 0.03)]), 0.4)
+        p.mottle(s, xx, y, xe, y + h, (x * 7 + y * 13) | 0, { dabs: 3, grains: 1.3 })
+        p.rim([[xx + 2, y + 1.2], [xe - 2, y + 1]], N ? 0.16 + r() * 0.2 : 0.3 + r() * 0.1, 0.9)
+      } else r()
+      x += w
+    }
+  }
+}
+
+function harbour(p) {
+  const g = p.g, s = STEPS, D = p.m === DAY, N = p.m === NIGHT
+  stone(p, -20, QUAY + 4, W + 20, WATER + 8, 81)
+  // the kerb of the quay
+  p.rect(-20, QUAY - 2, W + 20, QUAY + 7, p.c('#d8c2a2', '#34508e'), 0.5)
+  for (let x = 8; x < W; x += 37) p.line([[x, QUAY - 1], [x, QUAY + 6]], N ? 'rgba(4,8,30,.6)' : 'rgba(90,60,60,.4)', 1, 0.3)
+  p.rim([[-20, QUAY - 2], [W + 20, QUAY - 2]], 0.7, 1.3)
+  p.shade([[-20, QUAY + 7], [W + 20, QUAY + 7], [W + 20, QUAY + 17], [-20, QUAY + 13]], 0.34)
+  p.glowDark([[-20, QUAY + 7], [W + 20, QUAY + 7], [W + 20, QUAY + 14], [-20, QUAY + 14]], 0.45)
+  // the wall behind the stair lies in its own shade
+  const behind = [[-20, QUAY + 7], [s.x1 - 4, QUAY + 7], [s.x0 + 2, s.y0], [-20, s.y0]]
+  p.shade(behind, 0.3)
+  p.glowDark(behind, 0.34)
+  // the stair: a block standing before the wall
+  const prof = [[s.x0, s.y0]]
+  for (let i = 0; i < s.n; i++) {
+    const x = s.x0 + i * STEP_W, y = s.y0 - (i + 1) * STEP_H
+    prof.push([x, y], [x + STEP_W, y])
+  }
+  const block = [...prof, [s.x1 + 22, s.y1], [s.x1 + 22, WATER + 8], [s.x0, WATER + 8]]
+  const path = p.path(block, 0)
+  p.inside(path, () => {
+    stone(p, s.x0, s.y1, s.x1 + 24, WATER + 8, 83, 12.5)
+    if (D) {
+      g.fillStyle = 'rgba(255,230,180,.34)'
+      g.fillRect(s.x0, s.y1, 240, 180)
+    }
+    // each step's own dark riser and pale tread
+    for (let i = 0; i < s.n; i++) {
+      const x = s.x0 + i * STEP_W, y = s.y0 - (i + 1) * STEP_H
+      p.rect(x, y, x + STEP_W + 1, y + 4.4, p.c('#f0dcb8', '#4a69a8'), 0.3)
+      p.rect(x, y + 4.4, x + 2.4, y + STEP_H, p.c('#a5876f', '#152350'), 0)
+      p.rim([[x, y + 0.6], [x + STEP_W, y + 0.6]], 0.85, 1.3)
+    }
+  })
+  p.shade([[s.x1 + 22, s.y1 + 8], [s.x1 + 74, s.y1 + 46], [s.x1 + 74, WATER], [s.x1 + 22, WATER]], 0.36)
+  p.glowDark([[s.x1 + 22, s.y1 + 8], [s.x1 + 30, s.y1 + 8], [s.x1 + 30, WATER], [s.x1 + 22, WATER]], 0.4)
+  // the landing
+  stone(p, -20, s.y0, s.x0 + 2, WATER + 10, 87, 12)
+  p.rect(-20, s.y0 - 1, s.x0 + 1, s.y0 + 4, p.c('#ecd6b2', '#425f9c'), 0.4)
+  p.rim([[-20, s.y0 - 1], [s.x0 + 1, s.y0 - 1]], 0.85, 1.3)
+  // an arch in the wall, where the water runs out
+  p.poly([[318, 762], [318, 738], [325, 728], [336, 724], [347, 728], [354, 738], [354, 762]], p.c('#cdb394', '#3a548f'), 0.3)
+  p.poly([[322, 764], [322, 740], [328, 732], [336, 728.5], [344, 732], [350, 740], [350, 764]], D ? '#3c3133' : N ? '#040819' : '#3a1c10', 0)
+  // rings for the ropes
+  for (const [x, y] of [[300, 668], [398, 716]]) {
+    g.strokeStyle = p.c('#5d4a48', '#0a1130')
+    g.lineWidth = 1.8
+    g.beginPath()
+    g.arc(x, y, 5.4, 0, 7)
+    g.stroke()
+    p.ell(x, y - 5.6, 2.2, 2, p.c('#5d4a48', '#101a40'))
+  }
+  // green at the water's edge
+  const r = rng(90)
+  for (let i = 0; i < 210; i++) {
+    const x = lerp(-10, W + 10, r()), t = r()
+    p.ell(x, WATER + 6 - t * t * 34, 3 + r() * 6, 1.4 + r() * 2.4, p.m === DAY ? `rgba(82,112,72,${0.14 + r() * 0.24})` : N ? `rgba(8,26,46,${0.2 + r() * 0.3})` : 'rgba(80,60,10,.2)')
+  }
+  // ivy on the quay wall: the glow-worms live in it
+  for (let i = 0; i < 190; i++) {
+    const u = r(), v = r()
+    const x = 300 + (r() + r() - 1) * 40 + u * 30, y = QUAY + 2 + v * v * 78
+    p.ell(x, y, 2.4 + r() * 2.8, 1.8 + r() * 2, D ? css(rgb(r() < 0.5 ? '#5f8052' : '#7f9c5e'), 0.95) : p.c('#4e6e46', r() < 0.5 ? '#12294e' : '#1b3a62'), r() * 3)
+  }
+}
+
+function water(p) {
+  const g = p.g, r = rng(101), D = p.m === DAY, N = p.m === NIGHT
+  g.fillStyle = D ? p.grad(0, WATER, 0, BOTTOM, '#6f9d99', '#86b4aa', '#5c9296') : N ? p.grad(0, WATER, 0, BOTTOM, '#0a1436', '#10204f', '#0a1538') : p.grad(0, WATER, 0, BOTTOM, '#5a3626', '#7a4a2a')
+  g.fillRect(-20, WATER, W + 40, BOTTOM - WATER)
+  for (let i = 0; i < 230; i++) {
+    const y = WATER + 2 + r() * (BOTTOM - WATER), k = (y - WATER) / 100, w = 6 + r() * 26 * (0.6 + k), x = lerp(-20, W + 10, r()), up = r() < 0.5
+    p.ell(x, y, w, 0.7 + r() * 1.2 * (0.6 + k), D ? (up ? `rgba(226,240,216,${0.12 + r() * 0.24})` : `rgba(48,92,104,${0.1 + r() * 0.2})`) : N ? (up ? `rgba(92,128,204,${0.08 + r() * 0.18})` : `rgba(3,6,24,${0.15 + r() * 0.3})`) : `rgba(255,170,70,${0.04 + r() * 0.1})`)
+  }
+  // the quay's dark foot in the water
+  g.fillStyle = p.grad(0, WATER, 0, WATER + 26, D ? 'rgba(60,66,70,.55)' : 'rgba(2,4,18,.7)', D ? 'rgba(60,66,70,0)' : 'rgba(2,4,18,0)')
+  g.fillRect(-20, WATER, W + 40, 26)
+}
+
+// Everything that never moves, in one light. house: whether the night house stands in the gap.
+function paintStreet(g, mode, house) {
+  const p = new Painter(g, mode)
+  sky(p)
+  far(p)
+  upper(p)
+  if (house) nightHouse(p)
+  else yard(p)
+  street(p)
+  bakery(p)
+  if (house) doorstep(p)
+  washing(p)
+  harbour(p)
+  water(p)
+  lamps(p)
+  return p
+}
+
+function lamps(p) {
+  const g = p.g, iron = p.c('#3d3a44', '#0b1230')
+  for (const l of LAMPS) {
+    if (l.kind === 'post') {
+      p.rect(l.x - 1.7, l.y + 13, l.x + 1.7, l.foot, iron, 0)
+      p.rect(l.x - 4.5, l.foot - 7, l.x + 4.5, l.foot, iron, 0.2)
+      p.rect(l.x - 3, l.y + 30, l.x + 3, l.y + 33, iron, 0)
+      p.line([[l.x - 7, l.y + 17], [l.x + 7, l.y + 17]], iron, 1.6, 0)
+      p.rim([[l.x - 1.6, l.y + 14], [l.x - 1.6, l.foot - 8]], 0.45, 0.8)
+      p.shade([[l.x, l.foot - 1], [l.x + 4, l.foot - 2], [l.x + 66, l.foot + 9], [l.x + 60, l.foot + 11]], 0.3)
+    } else {
+      const s = Math.sign(l.x - l.from)
+      g.strokeStyle = iron
+      g.lineWidth = 2.2
+      g.beginPath()
+      g.moveTo(l.from, l.y - 18)
+      g.quadraticCurveTo(l.x - s * 2, l.y - 24, l.x, l.y - 13)
+      g.moveTo(l.from, l.y - 2)
+      g.quadraticCurveTo(l.from + s * 10, l.y - 7, l.from + s * 12, l.y - 19)
+      g.stroke()
+      p.rim([[l.from, l.y - 19], [l.x - s * 6, l.y - 21]], 0.5, 0.8)
+    }
+    lantern(p, l.x, l.y, iron)
+  }
+}
+function lantern(p, x, y, iron, k = 1) {
+  p.poly([[x - 6.4 * k, y - 8 * k], [x + 6.4 * k, y - 8 * k], [x + 4 * k, y + 8 * k], [x - 4 * k, y + 8 * k]], p.m === DAY ? 'rgba(226,236,226,.75)' : p.m === NIGHT ? 'rgba(60,84,140,.6)' : '#ffdf9a', 0)
+  p.poly([[x - 8 * k, y - 8 * k], [x, y - 14.5 * k], [x + 8 * k, y - 8 * k]], iron, 0)
+  p.rect(x - 4.8 * k, y + 7.6 * k, x + 4.8 * k, y + 10 * k, iron, 0)
+  p.line([[x - 6.4 * k, y - 8 * k], [x - 4 * k, y + 8 * k]], iron, 1.2 * k, 0)
+  p.line([[x + 6.4 * k, y - 8 * k], [x + 4 * k, y + 8 * k]], iron, 1.2 * k, 0)
+  p.line([[x, y - 8 * k], [x, y + 8 * k]], iron, 0.8 * k, 0)
+}
+return { windowDark, bars, door, paintStreet, lantern }
+})()
+const { tone, limb, drawCat, drawBaker, loaf, drawWidow, lanternAt, drawFisher } = (() => {
+// The four, built from jointed parts. Each is drawn with the same joints in both streets, only in another light.
+
+const cache = new Map()
+// Figures stand a little brighter in the moonlight than the walls, or nobody would find them.
+const moonlit = (d) => mixc(nightOf(d), [d[0] * 0.68 + 6, d[1] * 0.71 + 13, d[2] * 0.79 + 40], 0.8)
+// The colours of a figure: afternoon, moonlight, and as much lamplight as falls on it.
+function tone(mode, lit = 0) {
+  const k = mode === DAY ? 0 : 1 + Math.round(clamp(lit) * 12)
+  return (hex, a = 1) => {
+    const key = k + hex + a
+    let c = cache.get(key)
+    if (!c) {
+      const d = rgb(hex)
+      c = css(mode === DAY ? d : mixc(moonlit(d), mixc(lampOf(d), [d[0] + 8, d[1] * 0.88 + 8, d[2] * 0.72 + 6], 0.72), (k - 1) / 12), a)
+      cache.set(key, c)
+    }
+    return c
+  }
+}
+
+const PI = Math.PI
+// An outline round a line of joints with a thickness at each: arms, tails, bodies.
+function limb(g, pts, rad, fill) {
+  const n = pts.length, L = [], R = [], N = 4
+  let px = 0, py = 0
+  const at = (i, k) => {
+    const a = pts[Math.max(0, i - 1)], b = pts[i], c = pts[Math.min(n - 1, i + 1)], d = pts[Math.min(n - 1, i + 2)]
+    const k2 = k * k, k3 = k2 * k
+    return [0, 1].map((j) => 0.5 * (2 * b[j] + (c[j] - a[j]) * k + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * k2 + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * k3))
+  }
+  const line = [], rs = []
+  for (let i = 0; i < n - 1; i++) for (let j = 0; j < N; j++) {
+    line.push(at(i, j / N))
+    rs.push(lerp(rad[i], rad[i + 1], j / N))
+  }
+  line.push(pts[n - 1])
+  rs.push(rad[n - 1])
+  for (let i = 0; i < line.length; i++) {
+    const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)]
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy)
+    if (l > 0.001) {
+      px = -dy / l
+      py = dx / l
+    }
+    L.push([line[i][0] + px * rs[i], line[i][1] + py * rs[i]])
+    R.push([line[i][0] - px * rs[i], line[i][1] - py * rs[i]])
+  }
+  g.beginPath()
+  g.moveTo(L[0][0], L[0][1])
+  for (let i = 1; i < L.length; i++) g.lineTo(L[i][0], L[i][1])
+  const e = line.length - 1, ea = Math.atan2(L[e][1] - line[e][1], L[e][0] - line[e][0])
+  g.arc(line[e][0], line[e][1], rs[e], ea, ea - PI, true)
+  for (let i = R.length - 1; i >= 0; i--) g.lineTo(R[i][0], R[i][1])
+  const sa = Math.atan2(R[0][1] - line[0][1], R[0][0] - line[0][0])
+  g.arc(line[0][0], line[0][1], rs[0], sa, sa - PI, true)
+  g.closePath()
+  if (fill) {
+    g.fillStyle = fill
+    g.fill()
+  }
+}
+// The joint between two bones. bend: which way it folds.
+function knee(ax, ay, bx, by, l1, l2, bend) {
+  const dx = bx - ax, dy = by - ay, d = Math.min(l1 + l2 - 0.01, Math.max(0.5, Math.hypot(dx, dy)))
+  const c = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1), a = Math.atan2(dy, dx) + bend * Math.acos(c)
+  return [ax + Math.cos(a) * l1, ay + Math.sin(a) * l1]
+}
+const oval = (g, x, y, rx, ry, fill, rot = 0) => {
+  g.fillStyle = fill
+  g.beginPath()
+  g.ellipse(x, y, rx, ry, rot, 0, 7)
+  g.fill()
+}
+const stroke = (g, col, w, pts) => {
+  g.strokeStyle = col
+  g.lineWidth = w
+  g.lineCap = g.lineJoin = 'round'
+  g.beginPath()
+  g.moveTo(pts[0][0], pts[0][1])
+  if (pts.length === 3) g.quadraticCurveTo(pts[1][0], pts[1][1], pts[2][0], pts[2][1])
+  else for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1])
+  g.stroke()
+}
+
+// ---- the cat ----------------------------------------------------------------------------------------------------------
+
+const CREAM = '#f8ecd8', GINGER = '#cf7a40', SOOT = '#56423f'
+
+function drawCat(g, v, mode, lit, t) {
+  const c = tone(mode, lit), N = mode === NIGHT
+  const P = (k) => v['c_' + k]
+  const walk = P('walk'), tuck = P('tuck'), air = P('air'), run = v.run
+  g.save()
+  g.translate(v.catX, v.catY)
+  // the shadow on what she stands on
+  g.fillStyle = N ? 'rgba(2,4,18,.4)' : 'rgba(96,40,56,.32)'
+  if (air < 0.5) {
+    g.beginPath()
+    g.ellipse(mode === DAY ? 5 : 0, 0.5, 20 - tuck * 2, 2.2, 0, 0, 7)
+    g.fill()
+  }
+  const f = Math.abs(v.catFace) < 0.12 ? 0.12 * (Math.sign(v.catFace) || 1) : v.catFace
+  g.scale(f * 1.06, 1.06)
+  if (air > 0) g.rotate(air * clamp((v.catVY || 0) * 0.0012, -0.5, 0.6))
+  const bob = walk * Math.sin(v.gait * PI * 4) * (0.7 + run * 1.2)
+  const hx = P('hx'), hy = P('hy') + bob, sx = P('sx'), sy = P('sy') - bob * 0.6
+  const breathe = Math.sin(t * 1.9) * 0.35 * (0.4 + tuck)
+  // legs
+  const reach = 8 + run * 5, lift = 5 + run * 2
+  const leg = (front, near) => {
+    const ph = (((v.gait + (front ? 0.25 : 0) + (near ? 0 : 0.5)) % 1) + 1) % 1
+    let fx, fy = 0
+    if (ph < 0.62) fx = reach * (1 - (2 * ph) / 0.62)
+    else {
+      const w = smooth(0, 1, (ph - 0.62) / 0.38)
+      fx = reach * (2 * w - 1)
+      fy = -lift * Math.sin(w * PI)
+    }
+    const side = near ? -1.6 : 1.8
+    const ax = front ? sx + side * 0.5 : hx + side * 0.5, ay = (front ? sy : hy) + 3
+    let px = ax + (front ? P('f') : P('b')) + side + fx * walk, py = fy * walk - 1.4
+    if (front && near) {
+      px += P('paw') * 4
+      py -= P('paw') * 6
+      if (P('groom') > 0.02) {
+        const q = P('groom'), lick = Math.sin(t * 9) * 1.6
+        px = lerp(px, sx + 9.5, q)
+        py = lerp(py, sy - 5 + lick, q)
+      }
+    }
+    if (air > 0.01) {
+      py = lerp(py, front ? sy + 9 : hy + 11, air)
+    }
+    const d = Math.hypot(px - ax, py - ay), len = lerp(Math.max(9.4, d / 2 + 0.2), d / 2 + 0.3, tuck)
+    const kn = knee(ax, ay, px, py, len, len, front ? 1 : -1)
+    const col = near ? c(front ? CREAM : CREAM) : c('#dcc8b2')
+    limb(g, [[ax, ay], kn, [px, py]], front ? [3.8, 2.5, 1.9] : [5.4, 3, 1.9], col)
+    oval(g, px + 1.3, py + 0.2, 2.9, 1.7, near ? c('#fff6e6') : col)
+  }
+  // tail
+  const tail = [], sway = P('lash')
+  let a = P('t1'), tx = hx - 5, ty = hy - 1.5
+  for (let i = 0; i < 9; i++) {
+    tail.push([tx, Math.min(ty, -2)])
+    a += P('t2') + Math.sin(v.tail * 2.4 - i * 0.6) * 0.1 * sway * (0.4 + i * 0.14)
+    tx += Math.cos(a) * 4.1
+    ty += Math.sin(a) * 4.1
+  }
+  const wraps = tuck > 0.3
+  const drawTail = () => {
+    limb(g, tail, [3, 2.9, 2.8, 2.7, 2.6, 2.5, 2.4, 2.3, 1.8], c(GINGER))
+    limb(g, tail.slice(6), [2.5, 2.4, 1.8], c(SOOT))
+  }
+  if (!wraps) drawTail()
+  leg(false, false)
+  leg(true, false)
+  // body
+  const mx = (hx + sx) / 2, my = (hy + sy) / 2 + P('arch') - breathe
+  const fat = P('fat')
+  const headX = sx + P('kx'), headY = sy + P('ky') + bob * 0.4
+  limb(g, [[sx - 1, sy], [(sx + headX) / 2, (sy + headY) / 2 + 0.5], [headX, headY]], [6.8, 5.6, 5], c(CREAM))
+  limb(g, [[hx, hy], [mx, my], [sx, sy]], [7.8 + fat * 0.7, 7.4 + fat, 7.2 + fat * 0.3], c(CREAM))
+  g.save()
+  g.clip()
+  oval(g, hx - 1, hy - 5, 9, 7, c(GINGER), 0.3)
+  oval(g, mx + 5, my - 8, 7.5, 5.5, c(SOOT), 0.2)
+  oval(g, mx, Math.max(hy, sy) + 8.5, 20, 4, N ? 'rgba(6,12,44,.3)' : 'rgba(150,90,80,.26)')
+  g.restore()
+  if (N) {
+    // moonlight along her back
+    stroke(g, `rgba(206,224,255,${0.5 * (1 - lit * 0.6)})`, 1, [[hx - 5, hy - 6.4 - fat * 0.7], [mx, my * 2 - (hy + sy) / 2 - 7.2 - fat], [sx + 2, sy - 6.6]])
+  }
+  leg(false, true)
+  leg(true, true)
+  if (wraps) drawTail()
+  // head
+  g.translate(headX, headY)
+  g.rotate(P('ha'))
+  const look = P('look'), ear = P('ear'), eye = P('eye'), yawn = P('yawn')
+  g.scale(look < -0.5 ? -1 : 1, 1)
+  const tri = (x, y, dx, h, col, inner) => {
+    g.fillStyle = c(col)
+    g.beginPath()
+    g.moveTo(x - 3.2, y + 2.6)
+    g.quadraticCurveTo(x - 1.4 + dx, y - h * 0.6, x + dx, y - h)
+    g.quadraticCurveTo(x + 2.6 + dx, y - h * 0.4, x + 3.3, y + 2)
+    g.fill()
+    if (inner) {
+      g.fillStyle = c('#e2a08c')
+      g.beginPath()
+      g.moveTo(x - 1.3, y + 1.5)
+      g.lineTo(x + dx, y - h * 0.62)
+      g.lineTo(x + 1.9, y + 1.4)
+      g.fill()
+    }
+  }
+  const eh = 3 + ear * 3.6, twitch = Math.sin(t * 1.3) > 0.985 ? 1 : 0
+  tri(-3.6, -4.8, -0.8 - (1 - ear) * 1.5 - twitch, eh, SOOT, false)
+  tri(3.3, -5, 0.6 - (1 - ear) * 1, eh, GINGER, true)
+  oval(g, 0, 0, 7.6, 6.6, c(CREAM))
+  g.save()
+  g.beginPath()
+  g.ellipse(0, 0, 7.6, 6.6, 0, 0, 7)
+  g.clip()
+  oval(g, -5, -4.6, 5.4, 4.8, c(SOOT), 0.3)
+  oval(g, 6, -5, 4.4, 4, c(GINGER), -0.3)
+  g.restore()
+  oval(g, 4.4, 2.1, 3.7, 2.8, c('#fff8ec'))
+  // eyes
+  for (const [ex, w] of [[-0.6, 1.9], [4.9, 1.6]]) {
+    if (eye > 0.15) {
+      oval(g, ex, -0.7, w + 0.35, 2.15 * eye + 0.2, c('#4b3a36'))
+      oval(g, ex, -0.7, w, 1.9 * eye, N ? '#d9f27c' : '#8fae4a')
+      oval(g, ex + 0.35, -0.7, 0.62, 1.55 * eye, '#1c1722')
+    } else stroke(g, c('#5a4440'), 0.95, [[ex - w, -0.7], [ex, 0.75], [ex + w, -0.7]])
+  }
+  oval(g, 6.3, 1.5, 1.15, 0.85, c('#d9857a'))
+  if (yawn > 0.1) oval(g, 5, 4.2, 1.7 * yawn, 2.7 * yawn, c('#a94f52'))
+  else stroke(g, c('#8b6a60'), 0.6, [[6.2, 2.4], [5.4, 3.7], [3.8, 3.4]])
+  g.globalAlpha = 0.7
+  stroke(g, c('#fffaf0'), 0.45, [[5.6, 2.4], [10.6, 1.2]])
+  stroke(g, c('#fffaf0'), 0.45, [[5.6, 3], [10.4, 3.8]])
+  g.restore()
+}
+
+// ---- the baker --------------------------------------------------------------------------------------------------------
+
+const SKIN = '#eebb93', SKIN2 = '#d99a77', LINEN = '#fbf4e4', LINEN2 = '#dccfb9'
+
+function drawBaker(g, v, sim, mode, lit) {
+  const c = tone(mode, lit), P = (k) => v['b_' + k]
+  const X = 90 + P('x'), Y = 527
+  const bt = sim.baker.t
+  g.save()
+  g.beginPath()
+  g.rect(46, 456, 118, Y - 456)
+  g.clip()
+  g.translate(X, Y)
+  const lean = P('lean'), hy = P('hy'), face = P('face'), f = Math.abs(face) < 0.15 ? 0.15 * (Math.sign(face) || 1) : face
+  const sho = -27 + hy * 0.5
+  // far arm
+  const arm = (hx, y, near) => {
+    const ax = (near ? 9 : -9) + lean * 0.8, k = knee(ax, sho + 3, hx, y, 13, 13, near ? -1 : 1)
+    limb(g, [[ax, sho + 3], k, [hx, y]], [5, 4.4, 3], c(near ? LINEN : LINEN2))
+    limb(g, [[lerp(k[0], hx, 0.2), lerp(k[1], y, 0.2)], [hx, y]], [3.3, 2.7], c(near ? SKIN : SKIN2))
+    oval(g, hx, y, 3.3, 3, c(near ? SKIN : SKIN2))
+  }
+  arm(P('lx'), P('ly'), false)
+  // body: a round shirt and an apron
+  g.fillStyle = c(LINEN)
+  g.beginPath()
+  g.moveTo(-14, 6)
+  g.bezierCurveTo(-19, -10, -17 + lean, sho - 1, -5 + lean, sho - 3)
+  g.lineTo(6 + lean, sho - 3)
+  g.bezierCurveTo(17 + lean, sho - 1, 20, -10, 15, 6)
+  g.fill()
+  g.fillStyle = c('#b9564c')
+  g.beginPath()
+  g.moveTo(-9, 6)
+  g.lineTo(-7.5 + lean, sho + 7)
+  g.lineTo(8 + lean, sho + 7)
+  g.lineTo(11, 6)
+  g.fill()
+  stroke(g, c('#b9564c'), 1.6, [[-7 + lean, sho + 8], [-4 + lean, sho - 2]])
+  stroke(g, c('#b9564c'), 1.6, [[7.4 + lean, sho + 8], [5 + lean, sho - 2]])
+  // head
+  g.save()
+  g.translate(lean * 1.25 + 0.5, sho - 11 + hy * 0.7)
+  g.scale(f, 1)
+  g.rotate(P('hd'))
+  oval(g, -7.4, 1, 2.2, 2.8, c(SKIN2))
+  oval(g, 0, 0, 8.6, 9, c(SKIN))
+  oval(g, 3, 4.6, 6, 4.4, c(SKIN))
+  // the tall soft hat
+  g.save()
+  g.translate(-0.6, -5.4 - P('hat'))
+  g.rotate(-0.1 - P('hat') * 0.03)
+  g.fillStyle = c(LINEN)
+  g.beginPath()
+  g.moveTo(-7.4, 1)
+  g.lineTo(-7.8, -5)
+  g.bezierCurveTo(-14, -8, -10, -16, -4.6, -13.6)
+  g.bezierCurveTo(-2, -18, 5, -17, 5.4, -13)
+  g.bezierCurveTo(12, -13, 12, -6, 7.6, -5)
+  g.lineTo(7.4, 1)
+  g.quadraticCurveTo(0, 3, -7.4, 1)
+  g.fill()
+  stroke(g, c(LINEN2), 1, [[-7.4, -4], [0, -2.4], [7.4, -4]])
+  stroke(g, c(LINEN2), 0.8, [[-2, -6], [-3, -9], [-2.6, -12]])
+  stroke(g, c(LINEN2), 0.8, [[3, -6], [3.8, -9], [3, -12]])
+  g.restore()
+  // face
+  const eye = P('eye'), brow = P('brow'), mouth = P('mouth')
+  oval(g, 7.6, 1.8, 3.2, 2.7, c('#e09a7c')) // the nose
+  for (const ex of [0.6, 5.4]) {
+    if (eye > 0.4) {
+      oval(g, ex, -0.8, 1.05, 1.45 * eye, c('#38282a'))
+    } else stroke(g, c('#7a4d40'), 1, [[ex - 1.7, -0.7], [ex, 0.7], [ex + 1.7, -0.7]])
+    stroke(g, c('#8b5a3c'), 1.4, [[ex - 1.9, -3.6 - brow * 1.6], [ex + 1.7, -3.9 - brow * 2]])
+  }
+  if (mouth > 0.1) oval(g, 4, 7.4, 1.6 + mouth, 0.6 + mouth * 2.4, c('#7e3a38'))
+  limb(g, [[-2.5, 5.6], [2, 4.4], [6, 4.6], [10.6, 5.8]], [0.9, 2.3, 2.3, 0.7], c('#8b5a3c'))
+  g.restore()
+  // the peel, with what lies on it, when his hands hold it
+  g.restore()
+  const peel = P('peel')
+  g.save()
+  const inOven = bt > 8 && bt < 13.55
+  if (inOven) {
+    g.beginPath()
+    g.rect(46, 456, 118, Y - 456)
+    g.clip()
+  }
+  g.translate(X, Y)
+  if (peel > 0.5) {
+    const lx = P('lx'), ly = P('ly'), pa = P('pa'), dx = Math.cos(pa), dy = Math.sin(pa)
+    const tip = [lx + dx * 48, ly + dy * 48]
+    stroke(g, c('#c99a63'), 2.4, [[lx - dx * 12, ly - dy * 12], [tip[0] - dx * 12, tip[1] - dy * 12]])
+    limb(g, [[tip[0] - dx * 12, tip[1] - dy * 12], tip, [tip[0] + dx * 7, tip[1] + dy * 7]], [2, 3.4, 2.6], c('#d9ae78'))
+    if (bt > 8.2 && bt < 9.25) dough(g, tip[0] - 1, tip[1] - 4, 8, c)
+    if (bt > 13.05 && bt < 15.1) loaf(g, tip[0], tip[1] - 5, 1, c)
+  }
+  g.beginPath()
+  g.rect(-60, -80, 160, 80)
+  g.clip()
+  arm(P('rx'), P('ry'), true)
+  g.restore()
+  // what lies on the counter
+  if (bt > 4.75 && bt < 8.25) {
+    const toss = bt > 7.15 && bt < 7.75 ? Math.sin(((bt - 7.15) / 0.6) * PI) : 0
+    const press = bt < 7.1 ? Math.abs(Math.sin(((bt - 4.85) / 0.7) * PI)) : 1
+    const w = 8 + (1 - press) * 4
+    dough(g, 102, Y - 3.5 - toss * 34, w, c, 5.6 - (1 - press) * 2.2)
+  }
+  if (bt >= BAKED) for (const [x, y] of [[125, 0], [139, 0.5], [132, -7.5]]) loaf(g, x, Y - 3 + y, 0.8, c)
+}
+const BAKED = 15.6 // the rest of the batch
+function dough(g, x, y, w, c, h = 5) {
+  oval(g, x, y, w, h, c('#e9d3a8'))
+  oval(g, x - w * 0.2, y - h * 0.3, w * 0.6, h * 0.5, c('#fbeed0'))
+}
+function loaf(g, x, y, k, c) {
+  oval(g, x, y, 8.6 * k, 5 * k, c('#a9622c'))
+  oval(g, x, y - 1 * k, 7.8 * k, 3.9 * k, c('#d58b41'))
+  for (const d of [-3.6, 0, 3.6]) stroke(g, c('#f3c884'), 1.3 * k, [[x + (d - 1) * k, y + 0.6 * k], [x + (d + 1) * k, y - 3.4 * k]])
+}
+
+// ---- the widow --------------------------------------------------------------------------------------------------------
+
+function drawWidow(g, v, sim, mode, lit) {
+  const c = tone(mode, lit), P = (k) => v['w_' + k]
+  const x = v.wx, y = v.wy, sit = P('sit')
+  g.save()
+  g.translate(x, y)
+  g.fillStyle = mode === NIGHT ? 'rgba(2,4,18,.45)' : 'rgba(96,50,70,.3)'
+  g.beginPath()
+  g.ellipse(mode === DAY ? 8 : 0, 0, mode === DAY ? 20 : 13, 2.6, 0, 0, 7)
+  g.fill()
+  const f = Math.abs(v.wFace) < 0.15 ? 0.15 * (Math.sign(v.wFace) || 1) : v.wFace
+  g.scale(f, 1)
+  const ph = v.wStep * PI * 2, w = v.wWalk, bob = Math.abs(Math.sin(ph)) * -1.6 * w
+  const lean = P('lean'), hip = lerp(-33, -11, sit) + bob, sho = hip - 21
+  const s = lean + Math.sin(ph) * 0.7 * w
+  // far arm holds the lantern forward
+  const lx = P('ax') + lean, ly = P('ay') + (hip + 33) + bob
+  const farArm = () => {
+    const k = knee(2 + s, sho + 4, lx, ly, 11.5, 11.5, 1)
+    limb(g, [[2 + s, sho + 4], k, [lx, ly]], [3.8, 3.2, 2.2], c('#5f2c48'))
+    oval(g, lx, ly, 2.2, 2.2, c('#e2b18e'))
+  }
+  farArm()
+  // skirt
+  const kick = Math.sin(ph) * 5 * w
+  oval(g, 3 + kick * 0.9, -1.2, 3.6, 1.7, c('#3b2a33'))
+  oval(g, 1 - kick * 0.9, -1.2, 3.6, 1.7, c('#3b2a33'))
+  g.fillStyle = c('#7d3a5c')
+  g.beginPath()
+  g.moveTo(-6 + s, hip - 2)
+  if (sit > 0.02) {
+    g.bezierCurveTo(-10, hip + 6, -11, -4, -9, -1)
+    g.lineTo(lerp(11, 17, sit), -1)
+    g.bezierCurveTo(lerp(11, 20, sit), -8, lerp(9, 15, sit), hip + 1, 5.5 + s, hip - 2)
+  } else {
+    g.bezierCurveTo(-9, hip + 10, -11 - kick * 0.2, -10, -11.5 - Math.abs(kick) * 0.4, -1.6)
+    g.quadraticCurveTo(0, 1.4, 11 + Math.abs(kick) * 0.6, -1.6)
+    g.bezierCurveTo(9.5 + kick * 0.2, -10, 7.5, hip + 10, 6 + s, hip - 2)
+  }
+  g.fill()
+  stroke(g, c('#5d2947'), 1, [[-2 + s, hip + 3], [-4 + kick * 0.3, -14], [-5 + kick * 0.4, -3]])
+  stroke(g, c('#5d2947'), 1, [[3 + s, hip + 4], [4 + kick * 0.3, -14], [4.6 + kick * 0.5, -3]])
+  // bodice and shawl
+  limb(g, [[s * 0.4, hip - 1], [s, sho + 3]], [6.2, 6.6], c('#6d3050'))
+  g.fillStyle = c('#efe0c0')
+  g.beginPath()
+  g.moveTo(-3 + s, sho - 4.6)
+  g.quadraticCurveTo(-11 + s, sho + 1, -10 + s, sho + 14)
+  g.lineTo(-3 + s, sho + 11)
+  g.lineTo(2.5 + s, sho + 19)
+  g.quadraticCurveTo(9 + s, sho + 8, 7 + s, sho - 1)
+  g.lineTo(3 + s, sho - 4.6)
+  g.fill()
+  stroke(g, c('#cbb48c'), 0.9, [[1.5 + s, sho - 3], [1.2 + s, sho + 6], [2.4 + s, sho + 17]])
+  // near arm
+  const bx = P('bx') + lean, by = P('by') + (hip + 33) + bob
+  const kb = knee(-1 + s, sho + 4, bx, by, 11.5, 11.5, 1)
+  if (sit > 0.5 && sim.dusk.on) loaf(g, 10, hip + 1.5, 0.8, c)
+  limb(g, [[-1 + s, sho + 4], kb, [bx, by]], [4, 3.4, 2.4], c('#743556'))
+  oval(g, bx, by, 2.4, 2.4, c('#ecc09c'))
+  // head
+  g.translate(s * 1.3 + 0.5, sho - 11.5)
+  g.rotate(P('hd'))
+  limb(g, [[-0.6, 6], [-0.4, 10]], [2.7, 3], c('#ddae8c'))
+  oval(g, 0.2, 0, 6.6, 7.4, c('#f2c9a6'))
+  g.fillStyle = c('#d8d3d3')
+  g.beginPath()
+  g.moveTo(3.6, -6.2)
+  g.bezierCurveTo(-1, -10.6, -9.4, -7.6, -8.4, 0.6)
+  g.quadraticCurveTo(-7.6, 5, -5.2, 5.6)
+  g.quadraticCurveTo(-3.4, -1.4, 3.6, -6.2)
+  g.fill()
+  oval(g, -7.4, -6.4, 4.3, 4, c('#c9c3c5'))
+  oval(g, 6.6, 1.2, 1.5, 1.4, c('#e6ae8c'))
+  const eye = P('eye')
+  if (eye > 0.4) {
+    oval(g, 2.9, -0.7, 0.95, 1.4 * eye, c('#33262c'))
+  } else stroke(g, c('#87594e'), 0.95, [[1.2, -0.6], [2.8, 0.6], [4.4, -0.6]])
+  stroke(g, c('#b5abab'), 1, [[1.2, -3.6], [4.4, -3.9]])
+  const smile = sim.widow.met > 0 || sim.dusk.on ? 1.3 : 0.3
+  stroke(g, c('#a85a50'), 0.9, [[2.4, 3.6], [4, 3.7 + smile], [5.6, 3.2]])
+  oval(g, 1.4, 2.2, 1.7, 1.2, c('#e5a68c', 0.7))
+  g.restore()
+}
+// Where her lantern hangs, in the street.
+function lanternAt(v) {
+  const sit = v.w_sit, hip = lerp(-33, -11, sit)
+  return { x: v.wx + (v.w_ax + v.w_lean) * v.wFace, y: v.wy + v.w_ay + (hip + 33) + 10.5 }
+}
+
+// ---- the fisherman ----------------------------------------------------------------------------------------------------
+
+function drawFisher(g, v, sim, mode, lit) {
+  const c = tone(mode, lit), P = (k) => v['f_' + k]
+  const x = v.fx, y = v.fy, sit = P('sit'), up = 1 - sit, face = v.fFace
+  const f = Math.abs(face) < 0.15 ? 0.15 * (Math.sign(face) || 1) : face
+  // where his feet are: on the steps themselves
+  const q = sim.fisher.q, cnt = v.fStep * 2, feet = []
+  for (let par = 0; par < 2; par++) {
+    const u = (cnt - par) / 2 + 0.5, n = Math.floor(u), fr = u - n
+    let pos = 2 * n + par, hop = 0
+    if (fr < 0.2) {
+      pos -= 2 * (0.5 - (fr / 0.2) * 0.5)
+      hop = Math.cos((fr / 0.2) * PI * 0.5)
+    } else if (fr > 0.8) {
+      pos += 2 * ((fr - 0.8) / 0.2) * 0.5
+      hop = Math.sin(((fr - 0.8) / 0.2) * PI * 0.5)
+    }
+    const p = wayPoint(q - (pos - cnt) * STEP_Q)
+    let fy = p.x > DOOR.x - 28 ? p.y : hop > 0.01 ? Math.min(stepY(p.x), stepY(p.x + 8), p.y + 4) : stepY(p.x)
+    fy -= hop * 5
+    feet.push([(p.x - x) * f, fy - y])
+  }
+  g.save()
+  g.translate(x, y)
+  g.fillStyle = mode === NIGHT ? 'rgba(2,4,18,.4)' : 'rgba(96,50,70,.3)'
+  g.beginPath()
+  g.ellipse(mode === DAY ? 7 : 0, 1, 13, 2.4, 0, 0, 7)
+  g.fill()
+  g.scale(f, 1)
+  const w = v.fWalk, lean = P('lean') + w * 1.5
+  const bob = -Math.abs(Math.sin(cnt * PI)) * 1.8 * w
+  const hip = lerp(-31 + bob, -5.5, sit), sho = hip - 24
+  const drop = lerp(0, sim.fisher.up < 0.35 && !sim.dusk.on ? STEP_H : 6, sit)
+  const leg = (i, near) => {
+    const standX = i ? 3 : -3
+    const px = lerp(lerp(standX, feet[i][0], 0.35 + 0.65 * w), 16 + (i ? 3 : -2), sit), py = lerp(feet[i][1], drop, sit)
+    const k = knee(0, hip, px, py - 3, 16.5, 16.5, -1)
+    limb(g, [[0, hip], k, [px, py - 4]], [5.4, 4.6, 3.8], c(near ? '#4d5a72' : '#3d4860'))
+    limb(g, [[lerp(k[0], px, 0.45), lerp(k[1], py - 3, 0.45)], [px, py - 3]], [4.7, 4.2], c(near ? '#4a3a36' : '#3a2d2c'))
+    limb(g, [[px - 1, py - 2.2], [px + 5.4, py - 1.9]], [2.7, 2.2], c(near ? '#4a3a36' : '#3a2d2c'))
+  }
+  // the basket on his back, or beside him on the step
+  const bag = P('bag'), bx = lerp(-19, -13, bag), by = lerp(sim.dusk.on ? -6 : -STEP_H - 5, hip - 15, bag)
+  const basket = () => {
+    g.save()
+    g.translate(bx, by)
+    g.rotate(lerp(0, -0.14, bag))
+    // two tails look out
+    for (const [tx, r] of [[-3, -0.3], [2.5, 0.25]]) {
+      g.save()
+      g.translate(tx, -7)
+      g.rotate(r)
+      limb(g, [[0, 2], [0, -5]], [2.4, 1.1], c('#9fb4bd'))
+      g.fillStyle = c('#7f98a6')
+      g.beginPath()
+      g.moveTo(0, -4)
+      g.lineTo(-3.4, -9.6)
+      g.lineTo(0, -7.8)
+      g.lineTo(3.4, -9.6)
+      g.fill()
+      g.restore()
+    }
+    g.fillStyle = c('#b98a52')
+    g.beginPath()
+    g.moveTo(-8, -7)
+    g.lineTo(8, -7)
+    g.lineTo(6, 6.4)
+    g.quadraticCurveTo(0, 7.6, -6, 6.4)
+    g.fill()
+    stroke(g, c('#8f6538'), 1, [[-7.4, -3], [0, -1.8], [7.4, -3]])
+    stroke(g, c('#8f6538'), 1, [[-6.8, 1.4], [0, 2.6], [6.8, 1.4]])
+    stroke(g, c('#d6aa70'), 1.8, [[-8.4, -7], [8.4, -7]])
+    g.restore()
+  }
+  // far arm
+  const ax = P('ax') + lean, ay = P('ay') + (hip + 31), bhx = P('bx') + lean + w * Math.sin(cnt * PI) * 3, bhy = P('by') + (hip + 31)
+  const armOf = (hx, hy, near, s0) => {
+    const k = knee(s0 + lean, sho + 4, hx, hy, 12.5, 12.5, near ? 1 : 1)
+    limb(g, [[s0 + lean, sho + 4], k, [hx, hy]], [4.8, 4.1, 3], c(near ? '#e2a92f' : '#b9842a'))
+    oval(g, hx, hy, 2.7, 2.6, c('#dda078'))
+  }
+  basket()
+  armOf(ax, ay, false, 1)
+  leg(0, false)
+  leg(1, true)
+  // the yellow coat
+  g.fillStyle = c('#eab63c')
+  g.beginPath()
+  g.moveTo(-7.4 + lean, sho - 1)
+  g.bezierCurveTo(-11, sho + 10, -10, hip, lerp(-11, -9, sit), hip + lerp(12, 4, sit))
+  g.lineTo(lerp(10, 11, sit), hip + lerp(12, 4, sit))
+  g.bezierCurveTo(9, hip, 10 + lean, sho + 10, 6.6 + lean, sho - 1)
+  g.quadraticCurveTo(lean, sho - 5, -7.4 + lean, sho - 1)
+  g.fill()
+  stroke(g, c('#bd8526'), 1.1, [[2.4 + lean, sho], [3, (sho + hip) / 2], [3.4, hip + lerp(11, 3, sit)]])
+  if (bag > 0.4) stroke(g, c('#8a5b34'), 2, [[-7 + lean, sho + 9], [0 + lean, sho - 1], [ax, ay]])
+  // the net over his knee
+  if (sit > 0.4 && !sim.dusk.on) {
+    g.save()
+    g.globalAlpha *= clamp((sit - 0.4) * 2)
+    g.strokeStyle = c('#6e8f8d')
+    g.lineWidth = 0.9
+    g.beginPath()
+    for (let i = 0; i < 5; i++) {
+      g.moveTo(6 + i * 3.4, hip - 5)
+      g.quadraticCurveTo(9 + i * 3.6, hip + 6, 5 + i * 4.2, hip + 15)
+      g.moveTo(6 - i * 0.3, hip - 4 + i * 4.6)
+      g.quadraticCurveTo(14, hip - 2 + i * 5, 21 + i * 0.4, hip - 5 + i * 4.6)
+    }
+    g.stroke()
+    g.restore()
+  }
+  armOf(bhx, bhy, true, -1)
+  // head
+  g.translate(lean * 1.4 + 0.6, sho - 11)
+  g.rotate(P('hd'))
+  g.scale(P('look') > 0.5 ? -1 : 1, 1)
+  oval(g, 0, 0, 7.4, 7.8, c('#dfa27a'))
+  oval(g, 7.2, 0.6, 2.4, 2, c('#d08d68'))
+  g.fillStyle = c('#f1ece2')
+  g.beginPath()
+  g.moveTo(-6.6, -1)
+  g.bezierCurveTo(-8, 8, -2, 13.4, 4, 12)
+  g.bezierCurveTo(8.4, 10.6, 8.6, 5, 7, 2.8)
+  g.quadraticCurveTo(3, 4.6, -1.6, 0.6)
+  g.quadraticCurveTo(-3, -2, -6.6, -1)
+  g.fill()
+  stroke(g, c('#cfc6b8'), 0.9, [[1.4, 4.2], [4, 5.4], [6.6, 4.4]])
+  oval(g, 3.2, -1.2, 0.95, 1.25, c('#33282a'))
+  stroke(g, c('#e8e0d2'), 1.4, [[1.4, -3.8], [4.8, -3.7]])
+  // the sou'wester
+  g.fillStyle = c('#d99a27')
+  g.beginPath()
+  g.moveTo(-12, 1.4)
+  g.quadraticCurveTo(-9, -4.4, -7.4, -5)
+  g.quadraticCurveTo(-6, -12, 0.4, -11.8)
+  g.quadraticCurveTo(6.6, -11.6, 7, -5.6)
+  g.quadraticCurveTo(10, -5, 11.4, -3)
+  g.quadraticCurveTo(0, -6.4, -12, 1.4)
+  g.fill()
+  stroke(g, c('#f4cf6a'), 1.1, [[-5, -9], [0, -10.6], [4.6, -8.8]])
+  g.restore()
+}
+return { tone, limb, drawCat, drawBaker, loaf, drawWidow, lanternAt, drawFisher }
+})()
+const { ANSWER_DRAW, drawGull, drawWashing } = (() => {
+// The small things that happen wherever the night lies. k: how much it is there (0 to 1), t: seconds it has been dark.
+
+const PI = Math.PI
+const oval = (g, x, y, rx, ry, fill, rot = 0) => {
+  g.fillStyle = fill
+  g.beginPath()
+  g.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), rot, 0, 7)
+  g.fill()
+}
+const stroke = (g, col, w, pts) => {
+  g.strokeStyle = col
+  g.lineWidth = w
+  g.lineCap = g.lineJoin = 'round'
+  g.beginPath()
+  g.moveTo(pts[0][0], pts[0][1])
+  if (pts.length === 3) g.quadraticCurveTo(pts[1][0], pts[1][1], pts[2][0], pts[2][1])
+  else for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1])
+  g.stroke()
+}
+const c0 = tone(NIGHT, 0.12)
+const wormAt = []
+{
+  const r = rng(44)
+  for (let i = 0; i < 26; i++) wormAt.push([290 + r() * 84, 634 + r() * r() * 74, r() * 6, 0.6 + r() * 0.9])
+}
+
+const ANSWER_DRAW = {
+  // a thin cloud goes over the moon
+  moon(g, k, t) {
+    for (let i = 0; i < 7; i++) {
+      const x = 58 + ((t * 9 + i * 7) % 118), a = Math.sin(((x - 58) / 118) * PI) * k * 0.3
+      oval(g, x, 84 + ((i * 5) % 13) + Math.sin(i * 2.3) * 3, 15 + (i % 3) * 7, 2.4 + (i % 2) * 1.5, `rgba(146,166,220,${a})`, -0.06)
+    }
+  },
+  // a star that falls, and after a while another
+  shoot(g, k, t, glow) {
+    const p = t % 3.1, n = Math.floor(t / 3.1) % 3
+    if (p > 0.85) return
+    const [x, y, dx, dy] = [[250, 30, -96, 52], [150, 24, 88, 46], [280, 76, -70, 24]][n]
+    const u = p / 0.85, a = Math.sin(u * PI) * k
+    const hx = x + dx * u, hy = y + dy * u, grd = g.createLinearGradient(hx, hy, hx - dx * 0.34, hy - dy * 0.34)
+    grd.addColorStop(0, `rgba(255,250,226,${a})`)
+    grd.addColorStop(1, 'rgba(190,214,255,0)')
+    g.strokeStyle = grd
+    g.lineWidth = 2
+    g.lineCap = 'round'
+    g.beginPath()
+    g.moveTo(hx, hy)
+    g.lineTo(hx - dx * 0.34, hy - dy * 0.34)
+    g.stroke()
+    glow(hx, hy, 12, a * 0.8, 'w')
+  },
+  // bats out of the chapel, across the moon and back
+  bats(g, k, t) {
+    for (let i = 0; i < 4; i++) {
+      const u = t * 0.8 - i * 0.45
+      if (u < 0) continue
+      const out = smooth(0, 1.4, u), a = u * 1.25 + i * 1.7
+      const x = 84 + (Math.cos(a) * (34 + i * 9) + 22) * out, y = 158 + (Math.sin(a * 1.3) * 26 - 48 - i * 5) * out
+      const w = Math.sin(t * 17 + i * 2) , s = 0.75 + out * 0.35
+      g.save()
+      g.translate(x, y)
+      g.rotate(-Math.sin(a) * 0.3)
+      g.scale(s, s)
+      g.globalAlpha *= k
+      g.fillStyle = '#03061a'
+      g.beginPath()
+      g.moveTo(0, -1.6)
+      g.quadraticCurveTo(-4, -4 - w * 5, -9.5, -1 - w * 5)
+      g.quadraticCurveTo(-6.4, 0 - w * 2, -5.4, 2 - w * 2)
+      g.quadraticCurveTo(-3, 0.5, 0, 3.2)
+      g.quadraticCurveTo(3, 0.5, 5.4, 2 - w * 2)
+      g.quadraticCurveTo(6.4, 0 - w * 2, 9.5, -1 - w * 5)
+      g.quadraticCurveTo(4, -4 - w * 5, 0, -1.6)
+      g.fill()
+      g.restore()
+    }
+  },
+  // the owl on the roof turns its head all the way round
+  owl(g, k, t) {
+    g.save()
+    g.translate(362, 126)
+    g.globalAlpha *= clamp(k * 1.4)
+    const up = smooth(0, 0.5, t)
+    oval(g, 0, -8, 7, 9.4 * (0.8 + 0.2 * up), c0('#a58a6c'))
+    oval(g, 1.6, -6, 4.2, 6.6, c0('#cdb592'))
+    stroke(g, c0('#7d6650'), 0.8, [[-1, -8], [1.5, -7], [4, -8]])
+    stroke(g, c0('#7d6650'), 0.8, [[-1, -5], [1.5, -4], [4, -5]])
+    g.translate(0, -17.5 * (0.9 + 0.1 * up))
+    // slowly round: the face wanders out of sight on one side and comes back on the other
+    const p = t % 5.4, turn = p < 1.6 ? 0 : p < 4.2 ? ((p - 1.6) / 2.6) * PI * 2 : 0
+    const fx = Math.sin(turn) * 6.4, front = Math.cos(turn)
+    oval(g, 0, 0, 7.4, 6.6, c0('#a58a6c'))
+    g.fillStyle = c0('#a58a6c')
+    for (const s of [-1, 1]) {
+      g.beginPath()
+      g.moveTo(s * 6.6, -2.6)
+      g.lineTo(s * 6.2, -9.4)
+      g.lineTo(s * 1.8, -5.6)
+      g.fill()
+    }
+    if (front > -0.2) {
+      const w = clamp(0.35 + front * 0.65), blink = t < 0.35 || t % 2.9 > 2.78 ? 0.12 : 1
+      for (const s of [-1, 1]) {
+        oval(g, fx + s * 3 * w, 0, 3.3 * w, 3.3, c0('#e0ceb0'))
+        oval(g, fx + s * 3 * w, 0, 2.3 * w, 2.4 * blink, '#ffc94a')
+        oval(g, fx + s * 3 * w, 0, 1.1 * w, 1.4 * blink, '#120d1c')
+      }
+      g.fillStyle = c0('#d0a24a')
+      g.beginPath()
+      g.moveTo(fx - 1.1 * w, 1.6)
+      g.lineTo(fx + 1.1 * w, 1.6)
+      g.lineTo(fx, 4.4)
+      g.fill()
+    }
+    g.restore()
+  },
+  moths(g, k, t) {
+    for (let i = 0; i < 5; i++) {
+      const a = t * (2.1 + i * 0.37) * (i % 2 ? 1 : -1) + i * 1.4, r = 13 + 7 * Math.sin(t * 1.7 + i) + i * 1.5 + 40 * (1 - smooth(0, 1.2, t - i * 0.18))
+      const x = 290 + Math.cos(a) * r, y = 236 + Math.sin(a * 1.2) * r * 0.75, w = Math.abs(Math.sin(t * 24 + i))
+      g.save()
+      g.translate(x, y)
+      g.rotate(a)
+      g.globalAlpha *= k
+      oval(g, -1.5, -1.5 * w, 1.9, 0.6 + 1.7 * w, 'rgba(255,240,206,.95)', 0.5)
+      oval(g, -1.5, 1.5 * w, 1.9, 0.6 + 1.7 * w, 'rgba(255,240,206,.8)', -0.5)
+      g.restore()
+    }
+  },
+  // the gull on the ridge puts its head under its wing and mumbles
+  gull(g, k, t) {
+    drawGull(g, c0, smooth(0.1, 0.8, t) * k, t)
+  },
+  // somebody at a dark window draws on a pipe
+  pipe(g, k, t, glow) {
+    const x = 366, y = 212, d = (Math.sin(t * 1.9 - 1.2) + 1) / 2, puff = d ** 3
+    g.save()
+    g.beginPath()
+    g.rect(x - 12, y - 17, 24, 34)
+    g.clip()
+    glow(x + 3, y + 6, 17, k * (0.25 + 0.75 * puff), 'o')
+    g.globalAlpha *= k
+    limb(g, [[x - 9, y + 20], [x - 5, y + 10], [x - 4, y + 2]], [8, 5, 4], '#170f22')
+    oval(g, x - 4, y - 2, 5.4, 6.4, '#170f22')
+    oval(g, x + 1.4, y - 0.4, 1.8, 1.6, '#170f22')
+    g.fillStyle = '#170f22'
+    g.fillRect(x - 11, y - 8.6, 13, 2)
+    g.fillRect(x - 8.6, y - 13, 8.6, 6)
+    stroke(g, '#170f22', 1.4, [[x + 0.5, y + 3], [x + 4, y + 6], [x + 6, y + 6.4]])
+    oval(g, x + 6.4, y + 4.8, 2.4, 2.2, '#170f22')
+    oval(g, x + 6.4, y + 3.4, 1.7, 1, `rgba(255,${120 + puff * 110 | 0},50,${0.5 + puff * 0.5})`)
+    g.restore()
+    glow(x + 6.4, y + 3.6, 9, k * (0.3 + puff * 0.7), 'o')
+    // rings of smoke, blown out of the window
+    for (let i = 0; i < 3; i++) {
+      const u = ((t / 3.3 + i / 3) % 1), a = Math.sin(u * PI) * 0.5 * k
+      if (t / 3.3 + i / 3 < 1) continue
+      g.strokeStyle = `rgba(206,220,250,${a})`
+      g.lineWidth = 1.7 - u * 0.8
+      g.beginPath()
+      g.ellipse(x + 8 - u * 34 + Math.sin(u * 5) * 4, y - 4 - u * 44, 3 + u * 7, 2 + u * 3.6, -0.3, 0, 7)
+      g.stroke()
+    }
+  },
+  // a window with somebody asleep behind it: the curtain goes in and out
+  snore(g, k, t) {
+    const x = 168, y = 368, b = Math.sin(t * 2.1), out = Math.max(0, b), a = clamp(k * 1.5)
+    g.save()
+    g.globalAlpha *= a
+    for (const s of [-1, 1]) {
+      const e = x + s * (3 + out * 13)
+      g.fillStyle = c0(s < 0 ? '#f0dcc0' : '#fbeeda')
+      g.beginPath()
+      g.moveTo(x + s * 10, y - 15)
+      g.lineTo(x + s * 1, y - 15)
+      g.bezierCurveTo(x + s * (1 + b * 2), y, e, y + 4, e + s * 1.5, y + 17 - out * 6)
+      g.quadraticCurveTo(x + s * (8 + out * 7), y + 19 - out * 4, x + s * (10 + out * 6), y + 15 - out * 2)
+      g.fill()
+      stroke(g, c0('#c9b090'), 0.8, [[x + s * 5, y - 14], [x + s * (5 + out * 3), y + 2], [x + s * (6 + out * 8), y + 15 - out * 4]])
+    }
+    g.restore()
+  },
+  // a mouse along the front of the baker's shop, there and back, stopping to listen
+  mouse(g, k, t) {
+    const L = 178, sp = 46, cyc = (L * 2) / sp + 3
+    let p = t % cyc, x, d
+    if (p < L / sp) [x, d] = [20 + p * sp, 1]
+    else if (p < L / sp + 1.5) [x, d] = [28 + L, 1]
+    else if (p < (2 * L) / sp + 1.5) [x, d] = [28 + L - (p - L / sp - 1.5) * sp, -1]
+    else [x, d] = [28, -1]
+    const run = p < L / sp || (p > L / sp + 1.5 && p < (2 * L) / sp + 1.5)
+    g.save()
+    g.translate(x, 616)
+    g.scale(d, 1)
+    g.globalAlpha *= clamp(k * 1.6)
+    const hop = run ? Math.abs(Math.sin(t * 22)) * 1.4 : 0, col = c0('#a99a90')
+    stroke(g, c0('#c99a8c'), 1, [[-6, -2], [-12, -1 - hop], [-17, -4 + hop]])
+    if (run) for (const i of [-3, 3]) stroke(g, col, 1.3, [[i, -2], [i + Math.sin(t * 40 + i) * 3, 0.4]])
+    oval(g, 0, -4 - hop, 6.4, 3.9, col)
+    oval(g, 6, -5 - hop - (run ? 0 : 1.4), 3.4, 2.7, col, 0.2)
+    oval(g, 4.4, -8.4 - hop - (run ? 0 : 1), 2.3, 2.3, c0('#d0a79a'))
+    oval(g, 7, -5.6 - hop - (run ? 0 : 1.4), 0.7, 0.7, '#0c0a14')
+    g.restore()
+  },
+  // behind the widow's shutters a small light goes to and fro, long before she opens
+  candle(g, k, t, glow, sim) {
+    if (sim.bread.at) return // she is upstairs by then
+    const w = HWIN.down, u = clamp(Math.sin(t * 0.7 - 1.3) * 2, -1, 1), x = w.x + u * 15, a = k * smooth(0, 0.8, t)
+    g.save()
+    g.beginPath()
+    g.rect(w.x - w.w / 2, w.y - w.h / 2, w.w, w.h)
+    g.clip()
+    glow(x, w.y + 4, 24, a * 0.75, 'o')
+    g.globalAlpha *= a
+    // her shadow, passing
+    limb(g, [[x - 9, w.y + 26], [x - 9, w.y + 8]], [9, 5], 'rgba(10,8,26,.85)')
+    oval(g, x - 8.6, w.y - 1, 4.6, 5.2, 'rgba(10,8,26,.9)')
+    oval(g, x - 13, w.y - 5, 3, 2.8, 'rgba(10,8,26,.9)')
+    oval(g, x, w.y + 3, 1.4, 2.7 + Math.sin(t * 19) * 0.4, '#ffe9a8')
+    g.restore()
+  },
+  // two eyes in the barrel
+  eyes(g, k, t) {
+    const o = t < 0.3 ? 0 : t % 2.7 > 2.56 ? 0.1 : 1, look = Math.sin(t * 0.8) * 1.4, up = smooth(0.2, 0.7, t) * k
+    for (const s of [-1, 1]) {
+      oval(g, 24 + s * 4.6 + look * 0.4, 588 - up * 5, 3.5 * up, 3.5 * o * up, '#ffdc6e')
+      oval(g, 24 + s * 4.6 + look, 588 - up * 5, 1 * up, 2.7 * o * up, '#0d0a18')
+    }
+  },
+  // glow-worms in the ivy
+  worms(g, k, t, glow) {
+    for (const [x, y, ph, sp] of wormAt) {
+      const on = smooth(0, 0.6, t - ph * 0.16), a = on * k * (0.35 + 0.65 * Math.max(0, Math.sin(t * sp * 1.6 + ph)) ** 2)
+      if (a < 0.02) continue
+      const dx = Math.sin(t * 0.7 * sp + ph) * 3, dy = Math.cos(t * 0.6 * sp + ph * 2) * 2.4
+      glow(x + dx, y + dy, 9, a * 0.8, 'g')
+      oval(g, x + dx, y + dy, 1.2, 1.2, `rgba(232,255,170,${a})`)
+    }
+  },
+  // the crab on the landing: up it comes, sidesteps, shows its claws
+  crab(g, k, t) {
+    const come = smooth(0, 0.7, t), x = 34 + (t < 0.7 ? 0 : Math.sin((t - 0.7) * 0.9) * 22), y = 775
+    const moving = Math.abs(Math.cos((t - 0.7) * 0.9)) > 0.25, claw = !moving || t % 4 < 0.9 ? 1 : 0.2
+    g.save()
+    g.translate(x, y + (1 - come) * 9)
+    g.globalAlpha *= clamp(k * 1.5) * come
+    const red = c0('#ee7a58'), dk = c0('#b85544')
+    for (let i = 0; i < 3; i++) for (const s of [-1, 1]) {
+      const w = Math.sin(t * 16 + i * 2 + s) * (moving ? 1.8 : 0)
+      stroke(g, dk, 1.4, [[s * 5, -4], [s * (9 + i * 1.6), -7 + i], [s * (10.5 + i * 2 + w), 0]])
+    }
+    for (const s of [-1, 1]) {
+      const cy = -9 - claw * 5
+      stroke(g, dk, 2, [[s * 6, -5], [s * 10.5, -6], [s * 10, cy]])
+      oval(g, s * 10, cy - 2, 3.4, 2.7, red, s * -0.6)
+      g.fillStyle = '#0d1536'
+      g.beginPath()
+      g.moveTo(s * 10, cy - 2)
+      g.lineTo(s * 10 - 1.7, cy - 6)
+      g.lineTo(s * 10 + 1.7, cy - 6)
+      g.fill()
+      stroke(g, red, 1, [[s * 2.4, -7], [s * 3, -10.6]])
+      oval(g, s * 3, -11, 1.3, 1.3, '#fff2d8')
+      oval(g, s * 3, -11, 0.6, 0.8, '#120d1c')
+    }
+    oval(g, 0, -5, 8, 4.6, red)
+    oval(g, -1, -6.6, 5, 1.8, c0('#ffa583'))
+    g.restore()
+  },
+  rattle() {}, // the shutter does this itself
+  boat() {}, // the boat itself lights its lantern: see scene.js
+  // a fish leaps out of its ring of light
+  fish(g, k, t, glow, sim) {
+    const every = sim.dusk.on ? 11 : 2.8, p = t % every, u = p / 0.95, side = Math.floor(t / every) % 2 ? -1 : 1, x0 = 176 - side * 20
+    if (u < 1) {
+      const x = x0 + side * 42 * u, y = 806 - Math.sin(u * PI) * 34, a = Math.atan2(-Math.cos(u * PI) * 34 * PI, 42) * 1
+      g.save()
+      g.translate(x, y)
+      g.scale(side, 1)
+      g.rotate(a)
+      g.globalAlpha *= k
+      limb(g, [[-8, 0], [0, 0], [7, 0]], [1.4, 3.6, 1.8], '#cfe2ff')
+      g.fillStyle = '#9fbdf0'
+      g.beginPath()
+      g.moveTo(-7, 0)
+      g.lineTo(-12.4, -4)
+      g.lineTo(-11, 0)
+      g.lineTo(-12.4, 4)
+      g.fill()
+      oval(g, 5, -0.8, 0.8, 0.8, '#0a1030')
+      g.restore()
+    }
+    for (const [at, x] of [[0, x0], [0.95, x0 + side * 42]]) {
+      const q = p - at
+      if (q > 0 && q < 1.7) {
+        g.strokeStyle = `rgba(140,236,232,${(1 - q / 1.7) * 0.75 * k})`
+        g.lineWidth = 1.3
+        for (const m of [1, 0.55]) {
+          g.beginPath()
+          g.ellipse(x, 808, (3 + q * 19) * m, (1 + q * 4.6) * m, 0, 0, 7)
+          g.stroke()
+        }
+        glow(x, 808, 16, (1 - q / 1.7) * 0.35 * k, 'g')
+      }
+    }
+  },
+  // jellyfish, breathing light
+  jelly(g, k, t, glow) {
+    for (let i = 0; i < 4; i++) {
+      const x = 22 + i * 24 + Math.sin(t * 0.4 + i * 2) * 5, y = 808 + ((i * 17) % 26) + Math.sin(t * 0.9 + i) * 3, b = (Math.sin(t * 2 + i * 1.6) + 1) / 2, a = k * smooth(0, 0.9, t - i * 0.18)
+      glow(x, y, 17, a * (0.3 + b * 0.4), 'c')
+      g.save()
+      g.globalAlpha *= a * 0.9
+      g.fillStyle = 'rgba(156,232,255,.7)'
+      g.beginPath()
+      g.ellipse(x, y, 6 - b * 1.4, 4.4 + b, 0, PI, PI * 2)
+      g.quadraticCurveTo(x, y + 2, x - 6 + b * 1.4, y)
+      g.fill()
+      for (const d of [-3, 0, 3]) stroke(g, 'rgba(156,232,255,.5)', 0.8, [[x + d, y + 1], [x + d + Math.sin(t * 2 + d) * 2, y + 6], [x + d * 0.7, y + 9 + b * 3]])
+      g.restore()
+    }
+  },
+}
+
+// The gull is there in both streets: awake in the light, its head under its wing in the dark.
+function drawGull(g, c, sleep, t) {
+  g.save()
+  g.translate(388, 626)
+  stroke(g, c('#d98f3e'), 1.3, [[-1, -3], [-1.4, 1]])
+  stroke(g, c('#d98f3e'), 1.3, [[2.4, -3], [2.6, 1]])
+  const br = Math.sin(t * 1.7) * 0.5 * sleep
+  oval(g, 0, -8, 10.5, 5.8 + br, c('#fbfaf4'), 0.1)
+  g.fillStyle = c('#a9b6bd')
+  g.beginPath()
+  g.moveTo(5, -11)
+  g.quadraticCurveTo(-4, -14 - br, -16, -5)
+  g.quadraticCurveTo(-4, -3.4, 5, -7)
+  g.fill()
+  stroke(g, c('#3d4148'), 2, [[-10, -7], [-16.6, -4.8]])
+  const hx = lerp(9, 1.4, sleep), hy = lerp(-17, -13, sleep)
+  limb(g, [[6, -9], [lerp(8.4, 6, sleep), lerp(-13, -12.5, sleep)], [hx, hy]], [4.4, 3.4, 3.6], c('#fbfaf4'))
+  if (sleep < 0.6) {
+    g.fillStyle = c('#e8a53c')
+    g.beginPath()
+    g.moveTo(hx + 3, hy - 1.4)
+    g.quadraticCurveTo(hx + 9, hy - 1, hx + 9.4, hy + 2)
+    g.lineTo(hx + 2.8, hy + 1.6)
+    g.fill()
+    oval(g, hx + 1, hy - 1, 0.8, 0.9, c('#26242c'))
+  } else stroke(g, c('#6a6a78'), 0.9, [[hx - 0.8, hy - 0.4], [hx + 0.6, hy + 0.7], [hx + 2, hy - 0.4]])
+  g.restore()
+}
+
+// The washing in the afternoon gap.
+const WASH = [['sheet', 257, 34, '#fbf6ea'], ['shirt', 298, 26, '#a9c6cf'], ['sock', 323, 7, '#c4574a'], ['sock', 332, 7, '#c4574a'], ['johns', 353, 22, '#f3e3c8'], ['cloth', 378, 18, '#e3b04b']]
+function drawWashing(g, c, t, shadow) {
+  const draw = (dx, dy, tint) => {
+    for (const [kind, x, w, col] of WASH) {
+      const y = lineY(x) + dy, s = Math.sin(t * 0.9 + x * 0.05) * 1.7, X = x + dx
+      g.fillStyle = tint || c(col)
+      g.beginPath()
+      if (kind === 'sheet' || kind === 'cloth') {
+        const h = kind === 'sheet' ? 42 : 26
+        g.moveTo(X - w / 2, y - 1)
+        g.quadraticCurveTo(X, y + 2, X + w / 2, y - 1)
+        g.quadraticCurveTo(X + w / 2 + s * 0.4, y + h * 0.5, X + w / 2 + s, y + h)
+        g.quadraticCurveTo(X + s, y + h + 2.4 + s * 0.6, X - w / 2 + s, y + h - 1)
+        g.quadraticCurveTo(X - w / 2 + s * 0.2, y + h * 0.5, X - w / 2, y - 1)
+      } else if (kind === 'shirt') {
+        g.moveTo(X - 11, y - 1)
+        g.lineTo(X + 11, y - 1)
+        g.lineTo(X + 17 + s * 0.6, y + 13)
+        g.lineTo(X + 11 + s * 0.5, y + 16)
+        g.lineTo(X + 9, y + 9)
+        g.lineTo(X + 10 + s, y + 33)
+        g.lineTo(X - 10 + s, y + 33)
+        g.lineTo(X - 9, y + 9)
+        g.lineTo(X - 11 + s * 0.5, y + 16)
+        g.lineTo(X - 17 + s * 0.6, y + 13)
+      } else if (kind === 'johns') {
+        g.moveTo(X - 9, y - 1)
+        g.lineTo(X + 9, y - 1)
+        g.lineTo(X + 10 + s, y + 38)
+        g.lineTo(X + 3.4 + s, y + 38)
+        g.lineTo(X + s * 0.3, y + 13)
+        g.lineTo(X - 3.4 + s, y + 38)
+        g.lineTo(X - 10 + s, y + 38)
+      } else {
+        g.moveTo(X - 3, y - 1)
+        g.lineTo(X + 3, y - 1)
+        g.lineTo(X + 3.4 + s * 0.6, y + 11)
+        g.quadraticCurveTo(X + 9 + s, y + 14, X + 7 + s, y + 17)
+        g.lineTo(X - 1 + s, y + 16.4)
+      }
+      g.fill()
+      if (!tint) {
+        if (kind === 'sheet') for (const d of [-9, 1, 9]) stroke(g, 'rgba(150,120,130,.2)', 1.6, [[X + d, y + 4], [X + d + s * 0.6, y + 22], [X + d + s, y + 38]])
+        stroke(g, c('#8a6a50'), 1.8, [[X - w * 0.32, y - 3.4], [X - w * 0.32, y + 1.6]])
+        stroke(g, c('#8a6a50'), 1.8, [[X + w * 0.32, y - 3.4], [X + w * 0.32, y + 1.6]])
+      }
+    }
+  }
+  if (shadow) draw(17, 15, 'rgba(120,70,110,.2)')
+  draw(0, 0, null)
+}
+return { ANSWER_DRAW, drawGull, drawWashing }
+})()
+const { Scene } = (() => {
+// Puts the two streets together. What stands still is a kept picture; only what moves is drawn for each picture.
+
+const PI = Math.PI
+const BOAT = ANSWERS.findIndex((a) => a.id === 'boat')
+const dayTone = tone(DAY)
+// Where stars may stand: above the roofs.
+const skyline = (x) => (x < 56 ? 178 : x < 70 ? 172 : x < 99 ? 98 : x < 320 ? 150 : 90)
+const STARS = []
+{
+  const r = rng(7)
+  while (STARS.length < 58) {
+    const x = r() * W, y = TOP + r() * 230
+    if (y < skyline(x) - 6 && !(Math.abs(x - W / 2) < 90 && y > 22 && y < 54) && Math.hypot(x - 112, y - 88) > 34 && !STARS.some((s) => Math.hypot(s.x - x, s.y - y) < 19)) STARS.push({ x, y, s: 0.8 + r() ** 2 * 1.5, ph: r() * 6, warm: r() < 0.25, k: 0 })
+  }
+}
+
+class Scene {
+  constructor(canvas) {
+    this.canvas = canvas
+    this.g = canvas.getContext('2d', { alpha: false })
+    this.lag = { x: 0, y: 0, r: 0 }
+    this.time = 0
+    this.title = 1
+    this.puffs = []
+  }
+
+  // view: size of the canvas in pixels, scale from points to pixels, the point at the top left
+  resize(pw, ph, scale, top) {
+    this.canvas.width = pw
+    this.canvas.height = ph
+    Object.assign(this, { pw, ph, S: scale, top })
+    this.dayPic = this.paint(DAY, false)
+    this.nightPic = this.paint(NIGHT, true)
+    const lamp = this.paint(LAMP, true)
+    this.lampPic = lamp
+    this.buf = makeCanvas(pw, ph, false)
+    this.maskBuf = makeCanvas(pw / 2, ph / 2, false)
+    this.tmp = makeCanvas(150 * scale, 150 * scale, false)
+    this.makeSprites()
+    this.lights = {
+      lamps: LAMPS.map((l) => this.lightPic(l.x, l.y + 6, l.r)),
+      oven: this.lightPic(128, 508, 92),
+      door: this.lightPic(DOOR.x, 588, 74),
+      up: this.lightPic(HWIN.up.x, HWIN.up.y + 4, 46),
+      down: this.lightPic(HWIN.down.x, HWIN.down.y + 6, 50),
+      windows: WINDOWS.map((w) => (w.far ? null : this.lightPic(w.x, w.y + 3, 36))),
+      boat: this.lightPic(292, 752, 60),
+    }
+    this.windowPics = WINDOWS.map((w) => this.litWindow(w))
+    this.houseWin = Object.fromEntries(Object.entries(HWIN).map(([k, w]) => [k, this.litWindow(w)]))
+    this.boats = [DAY, NIGHT, LAMP].map((m) => this.boatPic(m))
+    const bow = this.boats[2].c.getContext('2d')
+    this.fall(bow, 286, 770, 74)
+  }
+  toWorld(g) {
+    g.setTransform(this.S, 0, 0, this.S, 0, -this.top * this.S)
+  }
+  paint(mode, house) {
+    const { c, g } = makeCanvas(this.pw, this.ph)
+    this.toWorld(g)
+    paintStreet(g, mode, house)
+    return c
+  }
+  // A small kept picture in points; fn draws in street points.
+  small(x, y, w, h, fn) {
+    const { c, g } = makeCanvas(w * this.S, h * this.S)
+    g.setTransform(this.S, 0, 0, this.S, -x * this.S, -y * this.S)
+    fn(g)
+    return { c, x, y, w, h }
+  }
+  put(g, s, a = 1) {
+    if (a <= 0.004) return
+    const old = g.globalAlpha
+    g.globalAlpha = old * a
+    g.drawImage(s.c, s.x, s.y, s.w, s.h)
+    g.globalAlpha = old
+  }
+  // The street in lamplight, as far as one lamp reaches.
+  lightPic(x, y, r) {
+    return this.small(x - r, y - r, r * 2, r * 2, (g) => {
+      g.drawImage(this.lampPic, 0, this.top, this.pw / this.S, this.ph / this.S)
+      this.fall(g, x, y, r)
+    })
+  }
+  fall(g, x, y, r) {
+    const k = g.createRadialGradient(x, y, 0, x, y, r)
+    for (let i = 0; i <= 8; i++) {
+      const d = i / 8
+      k.addColorStop(d, `rgba(0,0,0,${(1 - d * d) ** 2 * 0.94})`)
+    }
+    g.globalCompositeOperation = 'destination-in'
+    g.fillStyle = k
+    g.fillRect(x - r - 1, y - r - 1, r * 2 + 2, r * 2 + 2)
+    g.globalCompositeOperation = 'source-over'
+  }
+
+  makeSprites() {
+    const dot = (rgb, pow = 2) => {
+      const { c, g } = makeCanvas(96, 96)
+      const k = g.createRadialGradient(48, 48, 0, 48, 48, 48)
+      for (let i = 0; i <= 10; i++) k.addColorStop(i / 10, `rgba(${rgb},${(1 - i / 10) ** pow})`)
+      g.fillStyle = k
+      g.fillRect(0, 0, 96, 96)
+      return c
+    }
+    this.glows = { o: dot('255,176,84', 2.2), w: dot('214,228,255', 2.4), g: dot('190,255,120', 2.2), c: dot('110,220,255', 2.2), y: dot('255,214,140', 2.6) }
+    // The edge of the night: soft, and a little uneven, like ink in wet paper.
+    const n = 320, { c, g } = makeCanvas(n, n)
+    const img = g.createImageData(n, n), r = rng(3), w = []
+    for (let i = 0; i < 7; i++) w.push([[3, 5, 8, 11, 17, 23, 31][i], r() * 6, [0.011, 0.01, 0.009, 0.008, 0.006, 0.005, 0.004][i]])
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const dx = (x - n / 2 + 0.5) / (n * 0.42), dy = (y - n / 2 + 0.5) / (n * 0.42), d = Math.hypot(dx, dy), a = Math.atan2(dy, dx)
+      let e = d
+      for (const [f, p, m] of w) e += Math.sin(a * f + p) * m
+      const k = clamp((1.07 - e) / 0.22)
+      img.data[(y * n + x) * 4 + 3] = 255 * k * k * (3 - 2 * k)
+    }
+    g.putImageData(img, 0, 0)
+    this.maskPic = c
+    // The band of sunset around it, laid over the afternoon.
+    const ring = makeCanvas(256, 256)
+    const k = ring.g.createRadialGradient(128, 128, 128 * 0.62, 128, 128, 128)
+    k.addColorStop(0, 'rgba(122,74,132,.95)')
+    k.addColorStop(0.16, 'rgba(182,92,118,.72)')
+    k.addColorStop(0.42, 'rgba(240,142,100,.36)')
+    k.addColorStop(1, 'rgba(255,196,140,0)')
+    ring.g.fillStyle = k
+    ring.g.fillRect(0, 0, 256, 256)
+    this.ringPic = ring.c
+    // The last of the sunset over the roofs, for the end.
+    this.dusk = this.small(-10, 40, W + 20, 230, (q) => {
+      const s = q.createLinearGradient(0, 60, 0, 262)
+      s.addColorStop(0, 'rgba(120,70,150,0)')
+      s.addColorStop(0.45, 'rgba(186,86,132,.3)')
+      s.addColorStop(0.8, 'rgba(255,140,96,.55)')
+      s.addColorStop(1, 'rgba(255,176,110,.2)')
+      q.fillStyle = s
+      q.fillRect(-10, 40, W + 20, 230)
+      // the roofs stand before it
+      q.globalCompositeOperation = 'destination-out'
+      q.fillStyle = '#000'
+      for (const pts of [[[-20, 186], [38, 186], [60, 228], [60, 300], [-20, 300]], [[71, 147], [84.5, 110], [98, 147], [95, 147], [95, 300], [74, 300], [74, 147]], [[312, 173], [352, 127], [383, 127], [383, 88], [403, 88], [403, 127], [440, 127], [440, 300], [322, 300], [322, 176]]]) {
+        q.beginPath()
+        pts.forEach(([x, y], i) => (i ? q.lineTo(x, y) : q.moveTo(x, y)))
+        q.fill()
+      }
+      const f = q.createLinearGradient(0, 168, 0, 262)
+      f.addColorStop(0, 'rgba(0,0,0,0)')
+      f.addColorStop(0.5, 'rgba(0,0,0,.6)')
+      f.addColorStop(1, 'rgba(0,0,0,1)')
+      q.fillStyle = f
+      q.fillRect(-20, 168, W + 40, 120)
+    })
+  }
+
+  litWindow(w) {
+    const pad = 3
+    return this.small(w.x - w.w / 2 - pad, w.y - w.h / 2 - pad, w.w + pad * 2, w.h + pad * 2, (g) => {
+      const p = new Painter(g, LAMP), x0 = w.x - w.w / 2, x1 = w.x + w.w / 2, y0 = w.y - w.h / 2, y1 = w.y + w.h / 2
+      if (w.far) {
+        g.fillStyle = p.grad(0, y0, 0, y1, '#ffdf96', '#f6a94e')
+        if (w.arch) {
+          p.ell(w.x, y0 + w.w / 2, w.w / 2, w.w / 2, '#ffd98c')
+          g.fillStyle = p.grad(0, y0, 0, y1, '#ffd98c', '#f6a94e')
+          g.fillRect(x0, y0 + w.w / 2, w.w, w.h - w.w / 2)
+        } else g.fillRect(x0, y0, w.w, w.h)
+        return
+      }
+      if (w.round) {
+        p.ell(w.x, w.y, w.w / 2, w.h / 2, p.grad(0, y0, 0, y1, '#ffe7ac', '#f3a146'))
+        p.line([[x0, w.y], [x1, w.y]], '#8a4a26', 1.4, 0)
+        p.line([[w.x, y0], [w.x, y1]], '#8a4a26', 1.4, 0)
+        return
+      }
+      g.fillStyle = p.grad(x0, y0, x1, y1, '#ffe9b0', '#ffcb78', '#ee9a42')
+      g.fillRect(x0, y0, w.w, w.h)
+      // what stands on the inside
+      const r = rng((w.x * 3 + w.y) | 0), dark = 'rgba(126,58,26,.75)'
+      if (w.kind === 'pipe') {
+        g.fillStyle = 'rgba(40,16,30,.55)'
+        g.fillRect(x0, y0, w.w, w.h)
+      } else if (w.kind === 'plant' || w.house) {
+        p.ell(w.x + w.w * 0.22, y1 - 2, 3.4, 3.6, dark)
+        for (let i = 0; i < 5; i++) p.ell(w.x + w.w * 0.22 + (r() - 0.5) * 9, y1 - 7 - r() * 7, 2.6, 1.4, dark, r() * 3)
+      } else if (r() < 0.5) {
+        p.rect(x0, w.y + 4, x0 + w.w * 0.5, w.y + 5.4, dark, 0)
+        for (let i = 0; i < 3; i++) p.rect(x0 + 1.4 + i * 3, w.y + 4 - 3 - r() * 4, x0 + 3.6 + i * 3, w.y + 4, dark, 0)
+      } else {
+        p.line([[w.x + w.w * 0.2, y0], [w.x + w.w * 0.2, y0 + 7]], dark, 0.8, 0)
+        p.poly([[w.x + w.w * 0.2 - 4, y0 + 11], [w.x + w.w * 0.2, y0 + 6.4], [w.x + w.w * 0.2 + 4, y0 + 11]], dark, 0)
+      }
+      // curtains
+      g.fillStyle = 'rgba(255,240,204,.7)'
+      for (const s of [-1, 1]) {
+        g.beginPath()
+        g.moveTo(w.x + (s * w.w) / 2, y0)
+        g.lineTo(w.x + s * w.w * 0.12, y0)
+        g.quadraticCurveTo(w.x + s * w.w * 0.2, w.y, w.x + s * w.w * 0.42, w.y + w.h * 0.2)
+        g.lineTo(w.x + (s * w.w) / 2, w.y + w.h * 0.24)
+        g.fill()
+      }
+      bars(p, w)
+    })
+  }
+
+  boatPic(mode) {
+    return this.small(250, 716, 150, 100, (g) => {
+      const p = new Painter(g, mode), y = 796
+      // mast and rolled sail
+      p.rect(323, 728, 326, y - 4, p.c('#7c5a40'), 0)
+      p.line([[324.5, 730], [380, 780]], p.c('#8a6a50', '#4a68a8'), 0.8, 0)
+      p.line([[324.5, 730], [268, 784]], p.c('#8a6a50', '#4a68a8'), 0.8, 0)
+      p.poly([[326, 768], [366, 772], [367, 777], [326, 776]], p.c('#efe2c6'), 0.5)
+      for (let i = 0; i < 4; i++) p.line([[334 + i * 9, 768.6 + i], [333 + i * 9, 777]], p.c('#b08a62'), 1, 0)
+      // hull
+      const hull = p.poly([[262, 782], [276, 787], [330, 789], [376, 786], [390, 779], [383, 803], [368, 812], [286, 812], [270, 802]], p.c('#3f7f86', '#1e3f78'), 0.4)
+      p.mottle(hull, 260, 778, 392, 814, 55)
+      p.inside(hull, () => {
+        p.poly([[258, 779], [276, 787], [330, 789], [376, 786], [394, 777], [392, 784], [377, 791], [330, 794], [276, 792], [262, 787]], p.c('#f4e7cc', '#6f8dc4'), 0)
+        p.line([[268, 798], [330, 802], [384, 797]], p.c('#2d6068'), 1, 0.3)
+      })
+      p.rim([[262, 782], [276, 787], [330, 789], [376, 786], [390, 779]], 0.8, 1.2)
+      // the lantern on its hook
+      p.line([[292, 787], [292, 750], [286, 744]], p.c('#4a3a3a', '#0b1230'), 1.8, 0)
+      lantern(p, 286, 760, p.c('#3d3a44', '#0b1230'), 0.8)
+    })
+  }
+
+  // ---- one picture. v: the numbers between two steps, sim: everything that only changes at a step
+  draw(sim, v, dt) {
+    this.sim = sim
+    this.v = v
+    this.dt = dt
+    this.time += dt
+    const g = this.g, dusk = sim.dusk.on
+    const L = this.lag, on = v.nr > 0.5
+    // a second, slower edge that is left behind when the thumb moves
+    if (!on || L.r === 0) Object.assign(L, { x: v.nx, y: v.ny, r: on ? 1 : 0 })
+    const f = 1 - Math.exp(-dt * 11)
+    L.x += (v.nx - L.x) * f
+    L.y += (v.ny - L.y) * f
+    this.title = clamp(this.title + ((sim.touches === 0 && !dusk) || (dusk && sim.dusk.t > 13) ? dt * 0.5 : -dt * 1.6))
+    this.stars(sim, v, dt)
+
+    const far = this.farCorner(sim.dusk.x, sim.dusk.y)
+    if (dusk && v.dr * 0.9 > far) {
+      // the whole street in the dark, and a small afternoon under the thumb
+      this.night(g, null)
+      if (on) {
+        this.toWorld(g)
+        this.glow(g, v.nx, v.ny, v.nr * 2, 0.55, 'y') // sunlight gets out of it a little
+        this.cut(g, (b, box) => this.day(b, box), v.nx, v.ny, v.nr, true)
+      }
+    } else if (dusk) {
+      this.day(g, null)
+      this.ring(g, sim.dusk.x, sim.dusk.y, v.dr)
+      this.cut(g, (b, box) => this.night(b, box), sim.dusk.x, sim.dusk.y, v.dr, false, on)
+    } else if (on && v.nr * 0.9 > this.farCorner(v.nx, v.ny)) {
+      this.night(g, null)
+    } else {
+      this.day(g, null)
+      if (on) {
+        this.ring(g, v.nx, v.ny, v.nr)
+        this.cut(g, (b, box) => this.night(b, box), v.nx, v.ny, v.nr, true)
+      }
+    }
+    this.toWorld(g)
+    this.hint(g, sim)
+    this.mark(g, sim)
+  }
+  farCorner(x, y) {
+    const h = this.ph / this.S
+    return Math.hypot(Math.max(x, W - x), Math.max(y - this.top, this.top + h - y))
+  }
+  // Draw one street through a soft round hole over the other.
+  cut(g, fn, x, y, r, lag, hole) {
+    const S = this.S, m = r * 1.22 + 4, L = this.lag
+    const wide = lag ? [Math.min(x, L.x), Math.min(y, L.y), Math.max(x, L.x), Math.max(y, L.y)] : [x, y, x, y]
+    const x0 = clamp(Math.floor((wide[0] - m) * S), 0, this.pw), y0 = clamp(Math.floor((wide[1] - m - this.top) * S), 0, this.ph)
+    const x1 = clamp(Math.ceil((wide[2] + m) * S), 0, this.pw), y1 = clamp(Math.ceil((wide[3] + m - this.top) * S), 0, this.ph)
+    const w = x1 - x0, h = y1 - y0
+    if (w < 1 || h < 1) return
+    const b = this.buf.g, mb = this.maskBuf.g
+    b.save()
+    b.setTransform(1, 0, 0, 1, 0, 0)
+    b.beginPath()
+    b.rect(x0, y0, w, h)
+    b.clip()
+    b.globalCompositeOperation = 'source-over'
+    b.clearRect(x0, y0, w, h)
+    fn(b, { x0, y0, w, h })
+    // the mask
+    mb.setTransform(1, 0, 0, 1, 0, 0)
+    mb.globalCompositeOperation = 'source-over'
+    mb.globalAlpha = 1
+    mb.clearRect(x0 / 2 - 1, y0 / 2 - 1, w / 2 + 2, h / 2 + 2)
+    mb.setTransform(S / 2, 0, 0, S / 2, 0, (-this.top * S) / 2)
+    const stamp = (cx, cy, cr, turn) => {
+      mb.save()
+      mb.translate(cx, cy)
+      mb.rotate(turn)
+      const q = cr / 0.84
+      mb.drawImage(this.maskPic, -q, -q, q * 2, q * 2)
+      mb.restore()
+    }
+    if (lag && Math.hypot(L.x - x, L.y - y) > 2) {
+      mb.globalAlpha = 0.85
+      stamp((L.x + x) / 2, (L.y + y) / 2, r * 0.98, -this.time * 0.05)
+      mb.globalAlpha = 0.6
+      stamp(L.x, L.y, r * 0.93, this.time * 0.04)
+      mb.globalAlpha = 1
+    }
+    stamp(x, y, r, this.time * 0.07)
+    if (hole) {
+      mb.globalCompositeOperation = 'destination-out'
+      stamp(this.v.nx, this.v.ny, this.v.nr, -this.time * 0.07)
+    }
+    b.setTransform(1, 0, 0, 1, 0, 0)
+    b.globalAlpha = 1
+    b.globalCompositeOperation = 'destination-in'
+    b.drawImage(this.maskBuf.c, x0 / 2, y0 / 2, w / 2, h / 2, x0, y0, w, h)
+    b.restore()
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.globalAlpha = 1
+    g.drawImage(this.buf.c, x0, y0, w, h, x0, y0, w, h)
+  }
+  ring(g, x, y, r) {
+    const far = 1 - smooth(240, 420, r) // round a wide night it would only cost time
+    if (far <= 0) return
+    this.toWorld(g)
+    g.globalCompositeOperation = 'multiply'
+    g.globalAlpha = clamp(r / 50) * 0.8 * far
+    const q = (r / 0.66) * 1
+    g.drawImage(this.ringPic, x - q, y - q, q * 2, q * 2)
+    g.globalAlpha = 1
+    g.globalCompositeOperation = 'source-over'
+  }
+  pic(g, c, box) {
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    if (box) g.drawImage(c, box.x0, box.y0, box.w, box.h, box.x0, box.y0, box.w, box.h)
+    else g.drawImage(c, 0, 0)
+    this.toWorld(g)
+  }
+
+  // ---- the afternoon
+  day(g, box) {
+    const { sim, v } = this, c = dayTone, t = v.breath
+    this.pic(g, this.dayPic, box)
+    drawGull(g, c, 0, t)
+    drawWashing(g, c, v.wash, true)
+    this.boat(g, 0)
+    this.smoke(g, false)
+    drawBaker(g, v, sim, DAY, 0)
+    this.sillThings(g, c)
+    if (sim.widow.out || sim.dusk.on) drawWidow(g, v, sim, DAY, 0)
+    if (sim.widow.out) this.handLamp(g, false)
+    if (sim.fisher.here) drawFisher(g, v, sim, DAY, 0)
+    if (sim.bread.at === 1) this.basket(g, c)
+    drawCat(g, v, DAY, 0, t)
+    this.barrel(g, DAY)
+    // sun on the water
+    g.fillStyle = 'rgba(255,248,214,.55)'
+    for (let i = 0; i < 16; i++) {
+      const a = Math.sin(t * 0.8 + i * 2.4)
+      if (a > 0.35) g.fillRect((i * 67) % W, WATER + 14 + ((i * 29) % 92), (a - 0.3) * 17, 1)
+    }
+    if (v.flicker > 0.02 && sim.flickerLamp >= 0) {
+      const l = LAMPS[sim.flickerLamp]
+      this.flame(g, l.x, l.y, v.flicker)
+      this.glow(g, l.x, l.y, 58, v.flicker * 0.75, 'y')
+      this.glow(g, l.x, l.y, 24, v.flicker * 0.9, 'o')
+    }
+    if (this.title > 0 && !sim.dusk.on) this.name(g, 'rgba(94,72,92,', this.title * 0.85)
+  }
+
+  // ---- the night
+  night(g, box) {
+    const { sim, v } = this, t = v.breath
+    this.pic(g, this.nightPic, box)
+    const glow = (x, y, r, a, k) => this.glow(g, x, y, r, a, k)
+    if (sim.dusk.on) this.put(g, this.dusk, smooth(0, 6, sim.dusk.t) * (1 - 0.45 * smooth(40, 160, sim.dusk.t)))
+    // stars fall into their places
+    for (const s of STARS) {
+      if (s.k < 0.02) continue
+      const tw = 0.72 + 0.28 * Math.sin(t * 2.3 + s.ph), y = s.y - (1 - s.k) * 17, r = s.s * (1 + (1 - s.k) * 0.9)
+      g.fillStyle = s.warm ? `rgba(255,232,190,${s.k * tw})` : `rgba(232,240,255,${s.k * tw})`
+      g.beginPath()
+      g.arc(s.x, y, r, 0, 7)
+      g.fill()
+      if (s.s > 1.35) {
+        g.fillRect(s.x - r * 3.1, y - 0.3, r * 6.2, 0.6)
+        g.fillRect(s.x - 0.3, y - r * 3.1, 0.6, r * 6.2)
+      }
+    }
+    // the moon on the water
+    this.moonOnWater(g, t)
+    // lamplight on the walls, and the windows
+    LAMPS.forEach((l, i) => this.put(g, this.lights.lamps[i], sim.lamps[i] * (0.94 + 0.05 * Math.sin(t * 9 + i * 3))))
+    WINDOWS.forEach((w, i) => {
+      const a = sim.windows[i] * (w.kind === 'snore' || w.kind === 'plant' ? 0.35 : w.kind === 'pipe' ? 0.12 : 1)
+      if (a < 0.01) return
+      if (this.lights.windows[i]) this.put(g, this.lights.windows[i], a * 0.8)
+      this.put(g, this.windowPics[i], a)
+      glow(w.x, w.y, w.far ? 17 : 36, a * (w.far ? 0.5 : 0.4), 'o')
+    })
+    for (const k of ['up', 'mid', 'down', 'attic']) {
+      const w = HWIN[k], a = v[k] * (0.95 + 0.05 * Math.sin(t * 7 + w.x))
+      if (a < 0.01) continue
+      if (this.lights[k]) this.put(g, this.lights[k], a * 0.85)
+      this.put(g, this.houseWin[k], a)
+      glow(w.x, w.y, w.w * 1.25, a * 0.42, 'o')
+      if (sim.widow.t < 5 && k !== 'attic' && (sim.bread.at === 2 || k === 'up')) this.herShadow(g, k, a)
+    }
+    if (v.door > 0.01) {
+      this.put(g, this.lights.door, v.door * 0.9)
+      const p = new Painter(g, NIGHT)
+      door(p, v.door)
+      glow(DOOR.x, 566, 52, v.door * 0.42, 'o')
+    }
+    // the shop
+    const flick = 0.93 + 0.07 * Math.sin(t * 11) * Math.sin(t * 7.3)
+    if (v.oven > 0.01) {
+      this.put(g, this.lights.oven, v.oven * flick)
+      this.fire(g, t, v.oven)
+    }
+    const shop = clamp(v.oven * 0.75 * flick + sim.lamps[1] * 0.34)
+    if (sim.baker.t > 3.5 && sim.baker.t < 4.1) {
+      const mx = 90 + v.b_x + v.b_rx + 2, my = 527 + v.b_ry - 6
+      this.flame(g, mx, my, 0.8)
+      glow(mx, my, 34, 0.8, 'o')
+    }
+    drawBaker(g, v, sim, NIGHT, shop)
+    this.flour(g)
+    this.sillThings(g, tone(NIGHT, shop))
+    this.smoke(g, true)
+    this.barrel(g, NIGHT)
+    this.boat(g, 1)
+    ANSWERS.forEach((a, i) => {
+      const s = sim.answers[i]
+      if (a.id === 'gull' && s.k <= 0.02) drawGull(g, tone(NIGHT, 0), 0, t)
+      if (s.k > 0.02) ANSWER_DRAW[a.id](g, s.k, s.t, glow, sim)
+    })
+    // the people
+    const la = lanternAt(v), lk = sim.widow.out || sim.widow.t > 4.1 ? v.lantern : 0
+    if (lk > 0.01) this.liveLight(g, la.x, la.y, 68, lk * 0.95)
+    if (sim.widow.t > 4.1) {
+      if (!sim.widow.out) {
+        g.save()
+        g.beginPath()
+        g.rect(DOOR.x - DOOR.w / 2, DOOR.y0, DOOR.w + 12, 92)
+        g.clip()
+      }
+      drawWidow(g, v, sim, NIGHT, clamp(this.litAt(v.wx, v.wy - 40) + lk * 0.75))
+      this.handLamp(g, true)
+      if (!sim.widow.out) g.restore()
+    }
+    const fl = lk * smooth(74, 26, Math.hypot(la.x - v.fx, la.y - v.fy + 40)) * 0.85
+    if (sim.fisher.here) drawFisher(g, v, sim, NIGHT, clamp(this.litAt(v.fx, v.fy - 40) + fl))
+    if (sim.bread.at === 1) {
+      this.glow(g, v.basketX, lineY(v.basketX) + 16, 34, 0.32, 'o') // it is still warm
+      this.basket(g, tone(NIGHT, 0.75))
+    }
+    drawCat(g, v, NIGHT, clamp(this.litAt(v.catX, v.catY - 14) * 0.9 + (v.catY > 480 ? v.oven * 0.5 : 0)), t)
+    // light in the air
+    LAMPS.forEach((l, i) => {
+      const a = sim.lamps[i]
+      if (a < 0.01) return
+      this.flame(g, l.x, l.y, a)
+      glow(l.x, l.y, 60, a * 0.55, 'y')
+      glow(l.x, l.y, 20, a * 0.9, 'o')
+    })
+    if (sim.dusk.on && this.title > 0) this.name(g, 'rgba(226,232,255,', this.title * 0.8)
+  }
+
+  glow(g, x, y, r, a, k) {
+    if (a <= 0.004) return
+    g.globalCompositeOperation = 'lighter'
+    const old = g.globalAlpha
+    g.globalAlpha = old * clamp(a)
+    g.drawImage(this.glows[k], x - r, y - r, r * 2, r * 2)
+    g.globalAlpha = old
+    g.globalCompositeOperation = 'source-over'
+  }
+  flame(g, x, y, a) {
+    g.fillStyle = `rgba(255,214,120,${a})`
+    g.beginPath()
+    g.ellipse(x, y + 1, 3.6, 5.6, 0, 0, 7)
+    g.fill()
+    g.fillStyle = `rgba(255,250,226,${a})`
+    g.beginPath()
+    g.ellipse(x, y + 1.6, 1.9, 3.7, 0, 0, 7)
+    g.fill()
+  }
+  litAt(x, y) {
+    let a = 0
+    LAMPS.forEach((l, i) => {
+      const d = Math.hypot(x - l.x, y - l.y - 10) / (l.r * 1.05)
+      if (d < 1) a += this.sim.lamps[i] * (1 - d * d) * 0.85
+    })
+    const d = Math.hypot(x - DOOR.x, y - 566) / 80
+    if (d < 1) a += this.v.door * (1 - d * d) * 0.5
+    return clamp(a, 0, 0.95)
+  }
+  // Lamplight that moves: the piece of the lit street round her lantern.
+  liveLight(g, x, y, r, a) {
+    const S = this.S, q = this.tmp, n = Math.ceil(r * 2 * S)
+    q.g.setTransform(1, 0, 0, 1, 0, 0)
+    q.g.globalCompositeOperation = 'source-over'
+    q.g.clearRect(0, 0, q.c.width, q.c.height)
+    const px = Math.round((x - r) * S), py = Math.round((y - r - this.top) * S)
+    q.g.drawImage(this.lampPic, -px, -py)
+    this.fall(q.g, r * S, r * S, r * S)
+    const m = g.getTransform()
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.globalAlpha = a
+    g.drawImage(q.c, 0, 0, n, n, px, py, n, n)
+    g.globalAlpha = 1
+    g.setTransform(m)
+  }
+
+  stars(sim, v, dt) {
+    for (const s of STARS) {
+      const d = sim.dark(s.x, s.y, -2)
+      s.k += ((d ? 1 : 0) - s.k) * (1 - Math.exp(-dt * (d ? 5 + s.ph * 0.9 : 14)))
+    }
+  }
+  moonOnWater(g, t) {
+    for (let i = 0; i < 17; i++) {
+      const y = WATER + 9 + i * 6.6, w = 7 + i * 2.1 + Math.sin(t * 1.4 + i * 1.7) * 7, x = 118 + Math.sin(t * 0.9 + i * 2.2) * (3 + i * 0.7), a = 0.4 + 0.3 * Math.sin(t * 1.9 + i * 2.6)
+      g.fillStyle = `rgba(226,232,255,${clamp(a)})`
+      g.beginPath()
+      g.ellipse(x, y, Math.max(2, w), 1.3 + i * 0.05, 0, 0, 7)
+      g.fill()
+    }
+    // the lamp on the quay, and the boat's
+    const spots = [[384, this.sim.lamps[3]], [288, this.sim.answers[BOAT].k]]
+    for (const [x, a] of spots) if (a > 0.02) for (let i = 0; i < 10; i++) {
+      const y = WATER + 24 + i * 7.4, w = 5 + i * 1.1 + Math.sin(t * 1.7 + i * 1.3 + x) * 4
+      g.fillStyle = `rgba(255,190,100,${a * (0.42 - i * 0.034)})`
+      g.beginPath()
+      g.ellipse(x + Math.sin(t + i * 1.9) * 3, y, Math.max(1.5, w), 1.3, 0, 0, 7)
+      g.fill()
+    }
+  }
+  boat(g, night) {
+    const t = this.v.breath, s = this.boats[night], k = night ? this.sim.answers[BOAT].k : 0
+    g.save()
+    g.translate(326, 806)
+    g.rotate(Math.sin(t * 0.9) * 0.022)
+    g.translate(-326, -806 + Math.sin(t * 1.15) * 1.3)
+    this.put(g, s)
+    if (k > 0.01) {
+      this.put(g, this.boats[2], k * 0.9) // the lantern warms the bow
+      this.flame(g, 286, 760, k)
+      this.glow(g, 286, 760, 46, k * 0.6, 'y')
+      this.glow(g, 286, 760, 17, k * 0.9, 'o')
+    }
+    g.restore()
+    // where the hull meets the water
+    g.fillStyle = night ? 'rgba(6,12,38,.75)' : 'rgba(70,120,122,.8)'
+    g.beginPath()
+    g.ellipse(326, 813, 60, 3.6, 0, 0, 7)
+    g.fill()
+  }
+  barrel(g, mode) {
+    const c = tone(mode, mode === NIGHT ? this.sim.lamps[1] * 0.1 : 0)
+    g.fillStyle = c('#9a6b45')
+    g.beginPath()
+    g.moveTo(12, 588)
+    g.bezierCurveTo(8, 600, 8, 606, 13, 619)
+    g.lineTo(37, 619)
+    g.bezierCurveTo(42, 606, 42, 600, 38, 588)
+    g.fill()
+    g.fillStyle = c('#7a5236')
+    g.fillRect(20, 590, 1, 29)
+    g.fillRect(29, 590, 1, 29)
+    g.fillStyle = c('#5c4a48')
+    g.fillRect(9.6, 595, 31, 2.8)
+    g.fillRect(9.8, 609, 30.6, 2.8)
+    g.fillStyle = mode === DAY ? '#5a3f33' : '#070b20'
+    g.beginPath()
+    g.ellipse(25, 588, 13, 3.6, 0, 0, 7)
+    g.fill()
+  }
+  basket(g, c) {
+    const v = this.v, x = v.basketX, y = lineY(x)
+    g.save()
+    g.translate(x, y)
+    g.rotate(clamp(v.swing, -0.6, 0.6) + Math.sin(v.wash * 1.3) * 0.04)
+    g.scale(1.22, 1.22)
+    g.strokeStyle = c('#6d5548')
+    g.lineWidth = 1.2
+    g.beginPath()
+    g.arc(0, 1, 2.4, 0, 7)
+    g.moveTo(0, 3)
+    g.lineTo(-9, 15)
+    g.moveTo(0, 3)
+    g.lineTo(9, 15)
+    g.stroke()
+    loaf(g, 0, 11.6, 1.2, c)
+    g.fillStyle = c('#c1935a')
+    g.beginPath()
+    g.moveTo(-12, 15)
+    g.lineTo(12, 15)
+    g.quadraticCurveTo(10.6, 25, 7, 25.4)
+    g.lineTo(-7, 25.4)
+    g.quadraticCurveTo(-10.6, 25, -12, 15)
+    g.fill()
+    g.strokeStyle = c('#8f6538')
+    g.beginPath()
+    g.moveTo(-11, 18.6)
+    g.quadraticCurveTo(0, 20.6, 11, 18.6)
+    g.moveTo(-9.6, 22)
+    g.quadraticCurveTo(0, 24, 9.6, 22)
+    g.stroke()
+    g.restore()
+  }
+  // The shutter of the shop, and the cushion on the sill that belongs to the cat.
+  sillThings(g, c) {
+    const s = this.v.shutter, y0 = SHOP.y0 - 1, snore = this.sim.dark(92, 500, 0) ? Math.max(0, Math.sin(this.v.breath * 1.5)) * (1 - s) : 0
+    const y1 = lerp(SHOP.y1 - 1, y0 + 6, s) - snore * 4 // he snores so that it rattles
+    g.fillStyle = '#080a1c'
+    if (snore > 0 && s < 0.5) g.fillRect(SHOP.x0 - 1, y1, SHOP.x1 - SHOP.x0 + 2, 5)
+    g.fillStyle = c('#4d8c86')
+    g.fillRect(SHOP.x0 - 1, y0, SHOP.x1 - SHOP.x0 + 2, y1 - y0)
+    g.fillStyle = c('#356a68')
+    for (let y = y1 - 5; y > y0; y -= 6.2 - snore * 0.5) g.fillRect(SHOP.x0 - 1 + Math.sin(this.v.breath * 40 + y) * snore * 0.7, y, SHOP.x1 - SHOP.x0 + 2, 1.4)
+    g.fillStyle = c('#6faea4')
+    g.fillRect(SHOP.x0 - 1, y1 - 2.4, SHOP.x1 - SHOP.x0 + 2, 2.4)
+    // the cushion
+    g.fillStyle = c('#c23f45')
+    g.beginPath()
+    const lies = this.sim.cat.s >= CAT_END - 1 ? 2.4 : 0 // it gives a little under her
+    g.moveTo(40, 541)
+    g.quadraticCurveTo(43, 536, 39, 529.6)
+    g.quadraticCurveTo(50, 531 + lies, 63, 528 + lies * 1.6)
+    g.quadraticCurveTo(76, 531 + lies, 88, 529.6)
+    g.quadraticCurveTo(84, 536, 87, 541)
+    g.quadraticCurveTo(63, 543.4, 40, 541)
+    g.fill()
+    g.strokeStyle = c('#8e2a38')
+    g.lineWidth = 1
+    g.beginPath()
+    g.moveTo(43, 536.6)
+    g.quadraticCurveTo(63, 540, 84, 536.6)
+    g.stroke()
+    // four gold tassels, and the dent where she always lies
+    g.fillStyle = c('#f0c25a')
+    for (const [x, y] of [[38.6, 529], [88.4, 529], [39.4, 541], [87.6, 541]]) {
+      g.beginPath()
+      g.arc(x, y, 2, 0, 7)
+      g.fill()
+    }
+    g.fillStyle = c('#e3777a')
+    g.beginPath()
+    g.ellipse(63, 531.4 + lies, 15, 1.5, 0, 0, 7)
+    g.fill()
+  }
+  // Her lantern.
+  handLamp(g, night) {
+    const v = this.v, a = lanternAt(v), k = night ? v.lantern : 0
+    g.save()
+    g.translate(a.x, a.y)
+    g.rotate(Math.sin(v.breath * 2.2) * 0.05 + v.wWalk * Math.sin(v.wStep * PI * 2) * 0.12)
+    const p = new Painter(g, night ? NIGHT : DAY), iron = p.c('#3d3a44', '#0b1230')
+    p.line([[0, -10], [0, -6]], iron, 1, 0)
+    lantern(p, 0, 1, iron, 0.62)
+    if (k > 0.01) this.flame(g, 0, 0.6, k)
+    g.restore()
+    this.glow(g, a.x, a.y, 58, k * 0.6, 'y')
+    this.glow(g, a.x, a.y, 18, k, 'o')
+  }
+  // Somebody carries a light through the house.
+  herShadow(g, k, a) {
+    const w = HWIN[k], T = this.sim.bread.at === 1 ? 0.7 : Math.max(0.6, this.sim.widow.t), u = k === 'up' ? clamp((T - 0.2) / 0.5) - clamp((T - 1.5) / 0.6) * 0 : 1
+    const go = k === 'up' ? lerp(-26, 0, u) + clamp((T - 1.35) / 0.6) * -34 : k === 'mid' ? lerp(12, -12, clamp((T - 1.8) / 1)) : lerp(20, -30, clamp((T - 2.8) / 1.2))
+    g.save()
+    g.beginPath()
+    g.rect(w.x - w.w / 2, w.y - w.h / 2, w.w, w.h)
+    g.clip()
+    g.globalAlpha = a * 0.85
+    g.fillStyle = '#5a2520'
+    const x = w.x + go, y = w.y + 2
+    for (const [dx, dy, rx, ry] of [[0, 16, 9, 15], [0, -5, 5, 5.6], [-4.6, -9, 3.2, 3]]) {
+      g.beginPath()
+      g.ellipse(x + dx, y + dy, rx, ry, 0, 0, 7)
+      g.fill()
+    }
+    g.restore()
+    if (k === 'up' && T < 1.9 && this.sim.bread.at === 2) {
+      // the basket is taken in
+      const s = clamp((T - 0.75) / 0.6)
+      if (s < 1) {
+        g.save()
+        g.globalAlpha = 1 - s
+        g.translate(-this.v.basketX + 326 + s * 6, s * 2)
+        this.basket(g, tone(NIGHT, 0.6))
+        g.restore()
+      }
+    }
+  }
+  fire(g, t, a) {
+    // the oven's mouth: bars of flame behind an arch
+    g.save()
+    g.beginPath()
+    g.moveTo(123, 520)
+    g.lineTo(123, 503)
+    g.quadraticCurveTo(126, 492, 137, 492)
+    g.quadraticCurveTo(148, 492, 151, 503)
+    g.lineTo(151, 520)
+    g.clip()
+    const k = g.createLinearGradient(0, 492, 0, 520)
+    k.addColorStop(0, `rgba(150,40,20,${a})`)
+    k.addColorStop(0.6, `rgba(240,120,40,${a})`)
+    k.addColorStop(1, `rgba(255,214,120,${a})`)
+    g.fillStyle = k
+    g.fillRect(120, 490, 34, 32)
+    for (let i = 0; i < 7; i++) {
+      const x = 125 + i * 4, h = (9 + 6 * Math.sin(t * (7 + i) + i * 2)) * a
+      g.fillStyle = i % 2 ? `rgba(255,226,130,${a * 0.85})` : `rgba(255,150,50,${a * 0.85})`
+      g.beginPath()
+      g.moveTo(x - 3.4, 521)
+      g.quadraticCurveTo(x - 2.6, 519 - h * 0.5, x + Math.sin(t * 6 + i) * 1.6, 519 - h)
+      g.quadraticCurveTo(x + 3, 519 - h * 0.5, x + 3.4, 521)
+      g.fill()
+    }
+    const bt = this.sim.baker.t
+    if (bt > 9.2 && bt < 13.1) {
+      const r = smooth(9.4, 12.8, bt)
+      loaf(g, 137, 517 - r * 1.6, 0.72 + r * 0.3, (h) => (h === '#d58b41' ? `rgb(${230 - r * 18 | 0},${205 - r * 62 | 0},${150 - r * 84 | 0})` : h === '#a9622c' ? '#8a4a20' : r > 0.5 ? '#f3c884' : '#e9d3a8'))
+    }
+    g.restore()
+    this.glow(g, 137, 508, 58, a * 0.55, 'o')
+    this.glow(g, 137, 512, 24, a * 0.7, 'y')
+  }
+  flour(g) {
+    // the sneeze, and the slaps
+    const bt = this.sim.baker.t
+    const puff = (at, x, y, n, big) => {
+      const u = (bt - at) / 0.95
+      if (u <= 0 || u >= 1) return
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * PI * 2 + at, d = big * (1 - (1 - u) ** 3)
+        g.fillStyle = `rgba(255,246,226,${(1 - u) * 0.5})`
+        g.beginPath()
+        g.arc(x + Math.cos(a) * d, y + Math.sin(a) * d * 0.55 - u * 5, 2 + u * 5.5, 0, 7)
+        g.fill()
+      }
+    }
+    if (this.sim.baker.awake) {
+      // a sneeze goes one way
+      const u = (bt - 1) / 1.1
+      if (u > 0 && u < 1) for (let i = 0; i < 26; i++) {
+        const a = Math.sin(i * 7.3) * 0.62 + 0.12, d = (3 + ((i * 17) % 47)) * (1 - (1 - u) ** 3) + 5, r = 1 + ((i * 5) % 4) * 0.9 + u * 3.4
+        g.fillStyle = `rgba(255,246,226,${(1 - u) * 0.55})`
+        g.beginPath()
+        g.arc(108 + Math.cos(a) * d, 502 + Math.sin(a) * d + u * 7, r, 0, 7)
+        g.fill()
+      }
+      for (const at of [5.2, 5.9, 6.6, 7.75]) puff(at, 102, 524, 7, 15)
+    }
+  }
+  smoke(g, night) {
+    // it only rises while there is night on the chimney's house; in the afternoon it stands still in the air
+    const v = this.v, a = this.sim.baker.t > 4 ? smooth(0, 3, v.smoke + (this.sim.baker.t > 15 ? 4 : 0)) : 0
+    if (a <= 0) return
+    const T = v.smoke + 9
+    for (let i = 0; i < 9; i++) {
+      const u = (T * 0.115 + i / 9) % 1, age = T * 0.115 - u + i / 9
+      if (this.sim.baker.t < 15 && age < 0.9 && u > v.smoke * 0.115 + 0.05) continue
+      const x = 194 + Math.sin(u * 5 + i) * 6 * u + u * 34, y = 364 - u * 118, r = 3.4 + u * 13
+      g.fillStyle = night ? `rgba(${lerp(224, 138, u) | 0},${lerp(178, 160, u) | 0},${lerp(150, 214, u) | 0},${a * (1 - u) * 0.34})` : `rgba(255,250,240,${a * (1 - u) * 0.36})`
+      g.beginPath()
+      g.arc(x, y, r, 0, 7)
+      g.arc(x + r * 0.7, y + r * 0.35, r * 0.7, 0, 7)
+      g.fill()
+      if (night && u < 0.5) this.glow(g, x + Math.sin(i * 7) * 5, y - 2, 3, (0.5 - u) * 1.6 * a, 'o')
+    }
+  }
+
+  // ---- what lies over both streets
+  name(g, col, a) {
+    g.fillStyle = `${col}${a})`
+    g.font = 'italic 21px Georgia, "Noto Serif", "Times New Roman", serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'alphabetic'
+    g.fillText('A Thumb of Night', W / 2, this.top + 44)
+  }
+  mark(g, sim) {
+    const dark = sim.dusk.on || this.v.nr > 200
+    g.fillStyle = dark ? 'rgba(220,228,255,.5)' : 'rgba(90,70,92,.42)'
+    g.fillRect(377, this.top + 27, 3, 11)
+    g.fillRect(383, this.top + 27, 3, 11)
+  }
+  // A finger that does it. It stands where his thumb would stand: a little below the night it makes.
+  hint(g, sim) {
+    const h = sim.hint
+    if (!h || h.k < 0.02) return
+    const cyc = h.kind === 'press' ? 2.7 : 3
+    const p = h.t % cyc
+    let x = h.x, y = h.y, press
+    if (h.kind === 'press') press = smooth(0.35, 0.65, p) - smooth(2.05, 2.35, p)
+    else {
+      const u = smooth(0.7, 2.1, p)
+      x = lerp(h.x, h.x2, u)
+      y = lerp(h.y, h.y2, u)
+      press = smooth(0.25, 0.55, p) - smooth(2.3, 2.6, p)
+    }
+    const a = h.k * (h.kind === 'press' ? 1 : smooth(0, 0.3, p) - smooth(2.6, 2.95, p))
+    g.save()
+    g.globalAlpha = a
+    if (press > 0.02 && !sim.night.on) {
+      // a small night of its own
+      g.fillStyle = `rgba(16,28,78,${0.36 * press})`
+      g.beginPath()
+      g.arc(x, y, 44 * (0.6 + 0.4 * press), 0, 7)
+      g.fill()
+      g.strokeStyle = `rgba(16,28,78,${0.4 * press})`
+      g.lineWidth = 1.5
+      g.stroke()
+    }
+    g.translate(x + 3, y + K.LIFT + 6 - press * 8)
+    g.rotate(-0.34)
+    const s = 1.1 - press * 0.1
+    g.scale(s, s)
+    g.beginPath()
+    g.moveTo(-14, 6)
+    g.bezierCurveTo(-15, -20, 15, -20, 14, 6)
+    g.bezierCurveTo(14, 24, 17, 36, 19, 58)
+    g.lineTo(-15, 58)
+    g.bezierCurveTo(-16, 36, -14, 24, -14, 6)
+    const k = g.createLinearGradient(0, -10, 0, 58)
+    k.addColorStop(0, 'rgba(255,250,242,.94)')
+    k.addColorStop(0.5, 'rgba(255,250,242,.7)')
+    k.addColorStop(1, 'rgba(255,250,242,0)')
+    g.fillStyle = k
+    g.fill()
+    const o = g.createLinearGradient(0, -10, 0, 50)
+    o.addColorStop(0, 'rgba(70,48,74,.75)')
+    o.addColorStop(1, 'rgba(70,48,74,0)')
+    g.strokeStyle = o
+    g.lineWidth = 1.6
+    g.stroke()
+    g.beginPath()
+    g.moveTo(-8, 0)
+    g.bezierCurveTo(-8.6, -13, 8.6, -13, 8, 0)
+    g.bezierCurveTo(6, 5, -6, 5, -8, 0)
+    g.fillStyle = 'rgba(232,190,176,.75)'
+    g.fill()
+    g.restore()
+  }
+}
+return { Scene }
+})()
+const { noteOf, Sound } = (() => {
+// Everything that is heard, made here. A sound that fails never stops the game: every way in is caught.
+
+const SNORE = ANSWERS.findIndex((a) => a.id === 'snore')
+const midi = (n) => 440 * 2 ** ((n - 69) / 12)
+const PENT = [0, 2, 4, 7, 9]
+const noteOf = (n) => midi(55 + 12 * Math.floor(n / 5) + PENT[n % 5])
+
+// The waltz on somebody's radio: [note, beats], one line to four bars. At the end the evening plays it itself.
+const TUNE = [
+  [66, 1], [69, 1], [74, 1], [73, 2], [71, 1], [69, 2], [66, 1], [69, 3],
+  [67, 1], [71, 1], [76, 1], [74, 2], [73, 1], [71, 2], [67, 1], [69, 3],
+  [66, 1], [69, 1], [74, 1], [78, 2], [76, 1], [74, 2], [71, 1], [67, 3],
+  [69, 1], [71, 1], [73, 1], [76, 2], [73, 1], [74, 3], [74, 2], [0, 1],
+]
+const CHORDS = [[50, 66, 69], [50, 66, 69], [47, 62, 66], [50, 66, 69], [43, 62, 67], [45, 61, 67], [52, 64, 67], [45, 61, 64], [50, 66, 69], [50, 66, 69], [47, 62, 66], [43, 59, 62], [45, 61, 64], [45, 61, 67], [50, 62, 66], [50, 62, 66]]
+const BEATS = TUNE.reduce((a, n) => a + n[1], 0)
+
+class Sound {
+  constructor() {
+    this.ctx = null
+    this.on = true
+    this.failed = false
+    this.r = rng(9)
+    this.dark = 0
+  }
+  // Called when a finger lifts: the first moment the browser allows it.
+  wake() {
+    if (this.failed) return
+    try {
+      if (!this.ctx) {
+        const A = window.AudioContext || window.webkitAudioContext
+        if (!A) throw new Error('no AudioContext')
+        this.build(new A({ latencyHint: 'interactive' }))
+      }
+      if (this.on && this.ctx.state !== 'running') this.ctx.resume()?.catch?.(() => {})
+    } catch {
+      this.failed = true
+      this.ctx = null
+    }
+  }
+  rest() {
+    try {
+      this.ctx?.suspend?.()?.catch?.(() => {})
+    } catch {}
+  }
+  setOn(on) {
+    this.on = on
+    if (on) this.wake()
+    else this.rest()
+  }
+
+  build(ctx) {
+    const sr = ctx.sampleRate
+    const out = ctx.createDynamicsCompressor()
+    out.threshold.value = -16
+    out.ratio.value = 5
+    const master = ctx.createGain()
+    master.gain.value = 1.9
+    master.connect(out)
+    out.connect(ctx.destination)
+    const gain = (v, to) => {
+      const g = ctx.createGain()
+      g.gain.value = v
+      g.connect(to)
+      return g
+    }
+    // a room for the night: narrow streets
+    const n = Math.floor(sr * 1.9), ir = ctx.createBuffer(2, n, sr)
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c)
+      let lp = 0
+      for (let i = 0; i < n; i++) {
+        lp += ((this.r() * 2 - 1) - lp) * (0.5 - 0.4 * (i / n))
+        d[i] = lp * (1 - i / n) ** 2.6 * 0.5
+      }
+    }
+    const room = ctx.createConvolver()
+    room.buffer = ir
+    room.connect(gain(0.55, master))
+    const noise = ctx.createBuffer(1, sr * 4, sr), brown = ctx.createBuffer(1, sr * 4, sr)
+    {
+      const a = noise.getChannelData(0), b = brown.getChannelData(0)
+      let l = 0
+      for (let i = 0; i < a.length; i++) {
+        a[i] = this.r() * 2 - 1
+        l = (l + 0.02 * a[i]) / 1.02
+        b[i] = l * 3.2
+      }
+      // no click where the loop closes
+      for (let i = 0; i < 2000; i++) {
+        const k = i / 2000, e = a.length - 2000 + i
+        b[e] = b[e] * (1 - k) + b[0] * k
+      }
+    }
+    const loop = (buf, rate, chain, level, to) => {
+      const s = ctx.createBufferSource()
+      s.buffer = buf
+      s.loop = true
+      s.playbackRate.value = rate
+      let last = s
+      for (const [type, f, q] of chain) {
+        const b = ctx.createBiquadFilter()
+        b.type = type
+        b.frequency.value = f
+        b.Q.value = q
+        last.connect(b)
+        last = b
+      }
+      const g = gain(level, to)
+      last.connect(g)
+      s.start()
+      return g
+    }
+    const day = gain(1, master), night = gain(0, master)
+    this.day = day
+    this.nightBus = night
+    // by day: warm air, and the radio, small and far away
+    loop(noise, 0.7, [['bandpass', 520, 0.5]], 0.02, day)
+    const radio = ctx.createBiquadFilter()
+    radio.type = 'bandpass'
+    radio.frequency.value = 1150
+    radio.Q.value = 0.9
+    radio.connect(gain(0.62, day))
+    this.radio = radio
+    loop(noise, 1, [['bandpass', 2600, 1.4]], 0.0035, day)
+    // by night: a hush, the sea, and each thing its own voice
+    loop(noise, 0.6, [['lowpass', 330, 0.4]], 0.05, night)
+    this.sea = loop(noise, 0.5, [['bandpass', 420, 0.6]], 0, night)
+    const cr = ctx.createOscillator(), ca = ctx.createGain(), cl = ctx.createOscillator(), cg = ctx.createGain()
+    cr.frequency.value = 4150
+    cl.type = 'square'
+    cl.frequency.value = 15
+    cg.gain.value = 0.5
+    ca.gain.value = 0.5
+    cl.connect(cg)
+    cg.connect(ca.gain)
+    cr.connect(ca)
+    this.cricket = gain(0, night)
+    ca.connect(this.cricket)
+    cr.start()
+    cl.start()
+    this.hum = gain(0, night)
+    for (const [f, a] of [[100, 0.6], [200.6, 0.34], [299.5, 0.14], [401, 0.06]]) {
+      const o = ctx.createOscillator()
+      o.frequency.value = f
+      o.connect(gain(a, this.hum))
+      o.start()
+    }
+    this.ovenG = loop(brown, 0.9, [['lowpass', 300, 0.3]], 0, night)
+    this.purr = loop(brown, 1.3, [['lowpass', 260, 0.8]], 0, night)
+    const pl = ctx.createOscillator(), pg = ctx.createGain()
+    this.purrIn = pg
+    pl.type = 'sawtooth'
+    pl.frequency.value = 25
+    pl.connect(pg)
+    pg.gain.value = 0
+    pg.connect(this.purr.gain)
+    pl.start()
+    // the dusk's own waltz has its own way out
+    this.evening = gain(0, master)
+    this.evening.connect(room)
+    this.ctx = ctx
+    this.master = master
+    this.room = room
+    this.noise = noise
+    this.beat = 0
+    this.nextBeat = ctx.currentTime + 0.3
+    this.nextGull = ctx.currentTime + 2.2
+    this.nextCrack = 0
+  }
+
+  // ---- small instruments
+  pan(x, to) {
+    const p = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null
+    if (!p) return to
+    p.pan.value = clamp((x - 206) / 260, -0.8, 0.8)
+    p.connect(to)
+    return p
+  }
+  tone(f, { at = 0, len = 0.5, vol = 0.1, type = 'sine', to = this.master, attack = 0.004, slide = 0, wet = 0, bend = 0 } = {}) {
+    const c = this.ctx, t = c.currentTime + at, o = c.createOscillator(), g = c.createGain()
+    o.type = type
+    o.frequency.setValueAtTime(f, t)
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, f * slide), t + (bend || len))
+    g.gain.setValueAtTime(0.0001, t)
+    g.gain.linearRampToValueAtTime(vol, t + attack)
+    g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(attack + 0.01, len))
+    o.connect(g)
+    g.connect(to)
+    if (wet) {
+      const w = c.createGain()
+      w.gain.value = wet
+      g.connect(w)
+      w.connect(this.room)
+    }
+    o.start(t)
+    o.stop(t + len + 0.05)
+  }
+  hiss({ at = 0, len = 0.2, vol = 0.1, f = 1000, q = 0.8, type = 'bandpass', to = this.master, slide = 1, attack = 0.005, wet = 0 } = {}) {
+    const c = this.ctx, t = c.currentTime + at, s = c.createBufferSource(), b = c.createBiquadFilter(), g = c.createGain()
+    s.buffer = this.noise
+    b.type = type
+    b.Q.value = q
+    b.frequency.setValueAtTime(f, t)
+    if (slide !== 1) b.frequency.exponentialRampToValueAtTime(Math.max(30, f * slide), t + len)
+    g.gain.setValueAtTime(0.0001, t)
+    g.gain.linearRampToValueAtTime(vol, t + attack)
+    g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(attack + 0.01, len))
+    s.connect(b)
+    b.connect(g)
+    g.connect(to)
+    if (wet) {
+      const w = c.createGain()
+      w.gain.value = wet
+      g.connect(w)
+      w.connect(this.room)
+    }
+    s.start(t, this.r() * 3)
+    s.stop(t + len + 0.05)
+  }
+  // A throat: a buzzing tone through two moving vowels.
+  voice(points, { at = 0, vol = 0.1, f1 = [500, 900], f2 = [1200, 1900], to = this.master, type = 'sawtooth', rough = 0 } = {}) {
+    const c = this.ctx, t = c.currentTime + at, o = c.createOscillator(), g = c.createGain(), end = points.at(-1)[0]
+    o.type = type
+    points.forEach(([p, f], i) => (i ? o.frequency.linearRampToValueAtTime(f, t + p) : o.frequency.setValueAtTime(f, t)))
+    if (rough) {
+      const l = c.createOscillator(), lg = c.createGain()
+      l.frequency.value = rough
+      lg.gain.value = points[0][1] * 0.09
+      l.connect(lg)
+      lg.connect(o.frequency)
+      l.start(t)
+      l.stop(t + end)
+    }
+    g.gain.setValueAtTime(0.0001, t)
+    g.gain.linearRampToValueAtTime(vol, t + end * 0.22)
+    g.gain.linearRampToValueAtTime(vol * 0.7, t + end * 0.66)
+    g.gain.exponentialRampToValueAtTime(0.0001, t + end)
+    for (const [a, b] of [f1, f2]) {
+      const b1 = c.createBiquadFilter()
+      b1.type = 'bandpass'
+      b1.Q.value = 4
+      b1.frequency.setValueAtTime(a, t)
+      b1.frequency.linearRampToValueAtTime(b, t + end * 0.45)
+      b1.frequency.linearRampToValueAtTime(a, t + end)
+      o.connect(b1)
+      b1.connect(g)
+    }
+    g.connect(to)
+    o.start(t)
+    o.stop(t + end + 0.05)
+  }
+
+  // ---- what happens
+  play(e) {
+    if (!this.ctx || !this.on || this.failed || this.ctx.state !== 'running') return
+    try {
+      this[`e_${e.type}`]?.(e)
+    } catch {}
+  }
+  e_down() {
+    // the night falls: a breath, and cool air
+    this.hiss({ len: 0.55, vol: 0.13, f: 1500, slide: 0.16, q: 0.5, attack: 0.02, wet: 0.3 })
+    this.tone(150, { len: 0.42, vol: 0.2, slide: 0.42, attack: 0.012 })
+  }
+  e_up() {
+    this.hiss({ len: 0.34, vol: 0.05, f: 420, slide: 4.5, q: 0.6, attack: 0.09 })
+  }
+  e_taken() {
+    this.hiss({ len: 0.5, vol: 0.03, f: 420, slide: 3, q: 0.6, attack: 0.2 })
+  }
+  e_window(e) {
+    const f = noteOf(e.note), to = this.pan(e.x, this.master), v = e.far ? 0.03 : 0.062
+    this.tone(f, { len: 1.3, vol: v, to, wet: 0.5 })
+    this.tone(f * 2.004, { len: 0.7, vol: v * 0.42, to, type: 'triangle' })
+    this.tone(f * 4.1, { len: 0.12, vol: v * 0.3, to })
+  }
+  e_lamp(e) {
+    const to = this.pan(e.x, this.master)
+    this.hiss({ len: 0.05, vol: 0.09, f: 3200, q: 2, to })
+    this.hiss({ at: 0.13, len: 0.05, vol: 0.07, f: 2600, q: 2, to })
+    this.tone(noteOf(5), { at: 0.13, len: 1.6, vol: 0.05, to, wet: 0.5, attack: 0.02 })
+    this.tone(noteOf(8), { at: 0.15, len: 1.3, vol: 0.034, to, wet: 0.5, attack: 0.02 })
+  }
+  e_eyes() {
+    this.tone(noteOf(12), { len: 0.5, vol: 0.03, wet: 0.6 })
+    this.tone(noteOf(14), { at: 0.09, len: 0.6, vol: 0.03, wet: 0.6 })
+  }
+  e_head() {
+    this.voice([[0, 330], [0.12, 420], [0.3, 390]], { vol: 0.07, rough: 24 })
+  }
+  e_rise() {
+    this.voice([[0, 480], [0.2, 640], [0.55, 560], [0.85, 360]], { vol: 0.12, f1: [600, 1000], f2: [1500, 2200] })
+  }
+  e_mrr() {
+    this.voice([[0, 380], [0.1, 470], [0.24, 520]], { vol: 0.07, rough: 26 })
+  }
+  e_turn() {
+    this.hiss({ len: 0.16, vol: 0.05, f: 900, attack: 0.05 })
+  }
+  e_lie() {
+    this.hiss({ len: 0.2, vol: 0.07, f: 500, attack: 0.03 })
+  }
+  e_paw(e) {
+    this.hiss({ len: 0.035, vol: 0.2, f: 1500 + this.r() * 900, q: 3, to: this.pan(e.x, this.master) })
+  }
+  e_leap() {
+    this.hiss({ len: 0.24, vol: 0.05, f: 500, slide: 3, q: 0.7, attack: 0.08 })
+  }
+  e_land() {
+    this.tone(170, { len: 0.1, vol: 0.13, slide: 0.55 })
+    this.hiss({ len: 0.07, vol: 0.08, f: 1200, q: 1.4 })
+  }
+  e_shutter() {
+    for (let i = 0; i < 11; i++) this.hiss({ at: i * 0.045, len: 0.035, vol: 0.1 - i * 0.005, f: 900 + i * 110, q: 2.4 })
+    this.tone(190, { at: 0.52, len: 0.12, vol: 0.14, slide: 0.6 })
+  }
+  e_nose() {
+    this.hiss({ len: 0.85, vol: 0.055, f: 700, slide: 2.4, q: 2.4, attack: 0.6 })
+  }
+  e_sneeze() {
+    this.hiss({ len: 0.34, vol: 0.34, f: 2300, slide: 0.4, q: 0.7, attack: 0.006, wet: 0.5 })
+    this.voice([[0, 260], [0.08, 340], [0.32, 150]], { vol: 0.26, f1: [700, 500], f2: [1300, 900] })
+  }
+  e_huh() {
+    this.voice([[0, 118], [0.16, 128], [0.38, 176]], { vol: 0.2, f1: [420, 520], f2: [1000, 1200] })
+  }
+  e_match() {
+    this.hiss({ len: 0.5, vol: 0.12, f: 3600, slide: 0.6, q: 0.8, attack: 0.03 })
+  }
+  e_oven() {
+    this.hiss({ len: 1.1, vol: 0.3, f: 260, slide: 1.8, q: 0.6, attack: 0.09, wet: 0.3 })
+    this.tone(74, { len: 0.8, vol: 0.3, slide: 0.7, attack: 0.03 })
+    for (const [i, n] of [2, 5, 7].entries()) this.tone(noteOf(n), { at: 0.25 + i * 0.11, len: 1.8, vol: 0.05, wet: 0.6, attack: 0.02 })
+  }
+  e_slap() {
+    this.tone(120, { len: 0.12, vol: 0.24, slide: 0.6 })
+    this.hiss({ len: 0.09, vol: 0.13, f: 800, q: 0.7 })
+  }
+  e_into() {
+    this.hiss({ len: 0.4, vol: 0.09, f: 600, slide: 1.5, q: 1.4, attack: 0.1 })
+  }
+  e_smell() {
+    this.voice([[0, 140], [0.3, 132], [0.9, 118]], { vol: 0.12, f1: [300, 340], f2: [900, 860], type: 'triangle' })
+  }
+  e_loaf() {
+    this.hiss({ len: 0.3, vol: 0.07, f: 900, slide: 0.6, q: 1.4, attack: 0.05 })
+    for (let i = 0; i < 7; i++) this.hiss({ at: 0.25 + this.r() * 0.7, len: 0.02, vol: 0.05, f: 3000 + this.r() * 2200, q: 4 })
+  }
+  e_hang() {
+    this.tone(980, { len: 0.7, vol: 0.05, wet: 0.5, type: 'triangle' })
+    this.tone(1310, { at: 0.08, len: 0.9, vol: 0.045, wet: 0.5 })
+  }
+  e_pulley() {
+    this.voice([[0, 720 + this.r() * 60], [0.06, 860], [0.13, 760]], { vol: 0.03, f1: [1500, 1700], f2: [2600, 2800] })
+  }
+  e_arrive() {
+    this.hiss({ len: 0.1, vol: 0.1, f: 700, q: 1.2 })
+    this.tone(noteOf(7), { at: 0.05, len: 1, vol: 0.05, wet: 0.5 })
+  }
+  e_lightup() {
+    this.tone(noteOf(5), { len: 1.6, vol: 0.055, wet: 0.6, attack: 0.02 })
+    this.tone(noteOf(7), { at: 0.12, len: 1.6, vol: 0.05, wet: 0.6, attack: 0.02 })
+  }
+  e_stair() {
+    for (let i = 0; i < 3; i++) this.tone(150 - i * 8, { at: i * 0.24, len: 0.09, vol: 0.12, slide: 0.7 })
+    this.tone(noteOf(8), { at: 0.1, len: 1.3, vol: 0.04, wet: 0.6 })
+  }
+  e_latch() {
+    this.hiss({ len: 0.04, vol: 0.16, f: 2100, q: 3 })
+    this.hiss({ at: 0.1, len: 0.05, vol: 0.13, f: 1300, q: 3 })
+  }
+  e_doorOpen() {
+    this.voice([[0, 190], [0.2, 260], [0.42, 230], [0.7, 330]], { vol: 0.05, f1: [900, 1400], f2: [1900, 2500], rough: 38 })
+    for (const [i, n] of [5, 7, 9].entries()) this.tone(noteOf(n), { at: 0.2 + i * 0.12, len: 2.2, vol: 0.05, wet: 0.7, attack: 0.03 })
+  }
+  e_step(e) {
+    const w = e.who === 'widow'
+    this.tone(w ? 210 : 112, { len: 0.07, vol: w ? 0.05 : 0.13, slide: 0.6 })
+    this.hiss({ len: 0.05, vol: w ? 0.03 : 0.06, f: w ? 1700 : 850, q: 1.2 })
+  }
+  e_freeze() {
+    this.tone(noteOf(13), { len: 0.3, vol: 0.022, wet: 0.5 })
+  }
+  e_meet() {
+    for (const [i, n] of [5, 7, 9, 10, 12].entries()) this.tone(noteOf(n), { at: i * 0.17, len: 2.6, vol: 0.06, wet: 0.8, attack: 0.02 })
+  }
+  e_dusk() {
+    this.hiss({ len: 5.5, vol: 0.1, f: 1700, slide: 0.12, q: 0.4, attack: 1.4, wet: 0.4 })
+    this.tone(73.4, { len: 6, vol: 0.18, attack: 1.2, wet: 0.4 })
+  }
+  e_answer(e) {
+    const to = this.pan(e.x, this.master)
+    if (e.id === 'shoot') this.tone(2700, { len: 0.7, vol: 0.02, slide: 0.4, to, wet: 0.8 })
+    else if (e.id === 'bats') {
+      this.tone(311, { len: 2.6, vol: 0.05, to, wet: 0.9 })
+      this.tone(746, { len: 1.5, vol: 0.02, to, wet: 0.9 })
+      for (let i = 0; i < 6; i++) this.hiss({ at: 0.3 + i * 0.09, len: 0.04, vol: 0.02, f: 5200, q: 6, to })
+    } else if (e.id === 'owl') for (const [at, l] of [[0.35, 0.3], [0.85, 0.12], [1.02, 0.42]]) this.tone(392, { at, len: l + 0.12, vol: 0.075, slide: 0.94, attack: 0.05, to, wet: 0.7 })
+    else if (e.id === 'gull') this.voice([[0, 420], [0.1, 380], [0.3, 300]], { vol: 0.05, rough: 30, to })
+    else if (e.id === 'mouse') for (let i = 0; i < 3; i++) this.tone(3400 + this.r() * 500, { at: i * 0.12, len: 0.06, vol: 0.02, slide: 1.2, to })
+    else if (e.id === 'crab') for (let i = 0; i < 6; i++) this.hiss({ at: 0.15 + i * 0.075, len: 0.02, vol: 0.06, f: 2600 + (i % 2) * 700, q: 5, to })
+    else if (e.id === 'fish') this.hiss({ at: 0.9, len: 0.3, vol: 0.08, f: 900, slide: 1.8, q: 1, attack: 0.02, to })
+    else if (e.id === 'eyes') this.tone(noteOf(3), { len: 0.4, vol: 0.05, to, wet: 0.4 })
+    else if (e.id === 'boat') {
+      this.voice([[0, 95], [0.3, 116], [0.7, 88]], { vol: 0.05, rough: 21, to })
+      this.tone(noteOf(6), { at: 0.1, len: 1.4, vol: 0.05, to, wet: 0.5 })
+    } else if (e.id === 'worms' || e.id === 'jelly') for (let i = 0; i < 5; i++) this.tone(noteOf(12 + ((i * 3) % 7)), { at: i * 0.11, len: 0.7, vol: 0.016, to, wet: 0.8 })
+    else if (e.id === 'candle') this.tone(noteOf(4), { len: 0.9, vol: 0.03, to, wet: 0.5, attack: 0.05 })
+  }
+
+  gull() {
+    const x = this.r() * 412, to = this.pan(x, this.day), far = 0.4 + this.r() * 0.6, n = 2 + Math.floor(this.r() * 4)
+    for (let i = 0; i < n; i++) {
+      const p = 900 + this.r() * 130
+      this.voice([[0, p], [0.07, p * 1.42], [0.2, p * 1.3], [0.34, p * 0.86]], { at: i * (0.3 + i * 0.03), vol: 0.05 * far * (1 - i * 0.12), f1: [1300, 1900], f2: [2500, 3300], to })
+    }
+  }
+
+  // Once for every picture: who can be heard, and how much of the ear is in the dark.
+  update(sim, v, dt) {
+    if (!this.ctx || !this.on || this.failed || this.ctx.state !== 'running') return
+    try {
+      const c = this.ctx, now = c.currentTime, dusk = sim.dusk.on
+      const cover = dusk ? clamp(v.dr / 600) * (1 - 0.45 * clamp(v.nr / 74)) : clamp(v.nr / 100) * 0.86 + clamp((v.nr - 100) / 700) * 0.14
+      this.dark += (cover - this.dark) * (1 - Math.exp(-dt * 9))
+      const d = this.dark, set = (g, x) => g.gain.setTargetAtTime(x, now, 0.06)
+      set(this.day, (1 - d) ** 1.3 * 0.95 + 0.02)
+      set(this.nightBus, d)
+      const mid = dusk ? { x: 206, y: 560 } : { x: v.nx, y: v.ny }
+      const near = (x, y, r) => clamp(1 - Math.hypot(x - mid.x, y - mid.y) / r)
+      set(this.sea, (0.05 + 0.045 * Math.sin(v.breath * 0.55)) * (0.35 + 0.9 * near(206, 830, 420)))
+      set(this.cricket, 0.0045 * (0.6 + 0.4 * Math.sin(v.breath * 0.9)) * (Math.sin(v.breath * 1.9) > -0.3 ? 1 : 0))
+      let hum = 0
+      LAMPS.forEach((l, i) => (hum = Math.max(hum, sim.lamps[i] * near(l.x, l.y, 170))))
+      set(this.hum, hum * 0.045)
+      set(this.ovenG, v.oven * (0.25 + near(128, 510, 260)) * 0.13)
+      if (v.oven > 0.4 && d > 0.3 && now > this.nextCrack) {
+        this.hiss({ len: 0.018, vol: 0.05 * near(128, 510, 240) + 0.004, f: 1500 + this.r() * 3000, q: 4, to: this.nightBus })
+        this.nextCrack = now + 0.05 + this.r() * 0.5
+      }
+      const cat = sim.cat, purr = (cat.state === 'sit' || cat.state === 'sill' || (cat.state === 'stand' && cat.t > 0.5)) && cat.gone === 0 ? near(v.catX, v.catY, 170) : 0
+      set(this.purr, purr * 0.13)
+      this.purrIn.gain.setTargetAtTime(purr * 0.11, now, 0.1)
+      // snores: the baker, and somebody behind a curtain
+      const sn = sim.answers[SNORE], s1 = Math.sin(v.breath * 1.5), s2 = sn.k > 0.3 ? Math.sin(sn.t * 2.1) : 0
+      if (s1 > 0 && !(this.s1 > 0) && !sim.baker.awake && sim.dark(92, 500, 0)) this.snore(110, sim.baker.open ? 0.06 : 0.1)
+      if (s2 > 0 && !(this.s2 > 0) && sn.on) this.snore(168, 0.085)
+      this.s1 = s1
+      this.s2 = s2
+      if (now > this.nextGull) {
+        if (d < 0.4) this.gull()
+        this.nextGull = now + 5 + this.r() * 9
+      }
+      set(this.evening, 0.6 * (dusk ? clamp((sim.dusk.t - 2.5) / 4) * (1 - 0.6 * clamp(v.nr / 74)) : 0))
+      this.waltz(now, dusk && sim.dusk.t > 1)
+    } catch {}
+  }
+  snore(x, vol) {
+    const to = this.pan(x, this.nightBus)
+    this.hiss({ len: 1.05, vol, f: 210, slide: 1.5, q: 3, attack: 0.55, to })
+    this.voice([[0, 62], [0.5, 70], [0.95, 58]], { vol: vol * 0.7, f1: [260, 380], f2: [700, 900], to })
+  }
+  waltz(now, evening) {
+    const tempo = evening ? 0.56 : 0.43
+    if (this.nextBeat < now - 1) this.nextBeat = now + 0.05
+    while (this.nextBeat < now + 0.25) {
+      const at = this.nextBeat - now, b = this.beat % BEATS, bar = Math.floor(b / 3) % CHORDS.length, k = b % 3, ch = CHORDS[bar]
+      let q = 0
+      for (const [n, len] of TUNE) {
+        if (q === b && n) this.note(n, at, len * tempo, evening)
+        q += len
+      }
+      if (evening) {
+        if (k === 0) this.tone(midi(ch[0]), { at, len: 1.5, vol: 0.075, to: this.evening, attack: 0.02, type: 'triangle' })
+        else for (const n of ch.slice(1)) this.tone(midi(n), { at, len: 0.5, vol: 0.017, to: this.evening, attack: 0.02, type: 'triangle' })
+      } else if (k === 0) this.tone(midi(ch[0] + 12), { at, len: 0.4, vol: 0.05, to: this.radio, type: 'triangle' })
+      else for (const n of ch.slice(1)) this.tone(midi(n), { at, len: 0.14, vol: 0.022, to: this.radio, type: 'square' })
+      this.beat++
+      this.nextBeat += tempo
+    }
+  }
+  note(n, at, len, evening) {
+    if (evening) {
+      // a squeezebox somewhere, and a music box on top
+      for (const d of [-0.12, 0.12]) this.tone(midi(n - 12 + d), { at, len: len * 1.15 + 0.2, vol: 0.026, attack: 0.07, type: 'sawtooth', to: this.softly() })
+      this.tone(midi(n + 12), { at, len: 1.5, vol: 0.03, to: this.evening })
+    } else for (const d of [-0.1, 0.08]) this.tone(midi(n + d), { at, len: len * 1.05, vol: 0.055, attack: 0.03, type: 'sawtooth', to: this.radio })
+  }
+  softly() {
+    if (!this.soft) {
+      this.soft = this.ctx.createBiquadFilter()
+      this.soft.type = 'lowpass'
+      this.soft.frequency.value = 1500
+      this.soft.connect(this.evening)
+    }
+    return this.soft
+  }
+}
+return { noteOf, Sound }
+})()
+;(() => {
+// The page: size, touches, the clock, the pause page, and what is kept between visits.
+
+const KEY = 'thumbofnight'
+const canvas = document.getElementById('game'), pause = document.getElementById('pause')
+
+let kept = {}
+try {
+  kept = JSON.parse(localStorage.getItem(KEY)) || {}
+} catch {}
+const asked = new URLSearchParams(location.search).get('version')
+const set = { sound: kept.sound !== false, vibration: kept.vibration !== false, version: asked === 'b' || asked === 'a' ? asked : kept.version === 'b' ? 'b' : 'a', seen: !!kept.seen }
+const saves = { a: kept.a || null, b: kept.b || null }
+let writes = true
+function keep() {
+  saves[set.version] = sim.save()
+  if (!writes) return
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ ...set, ...saves }))
+  } catch {
+    writes = false
+  }
+}
+
+const start = (save, opening) => new Sim({ version: set.version, seed: 1 + ((Date.now() / 1000) & 0xffff), save, opening })
+let sim = start(saves[set.version], !set.seen)
+const scene = new Scene(canvas), sound = new Sound()
+sound.on = set.sound
+
+// ---- the picture fills an upright screen; in a wide window it stands in the middle
+let scale = 1, top = 0, left = 0
+function layout() {
+  const w = innerWidth, h = innerHeight
+  if (!w || !h) return
+  const width = Math.min(w, (h * W) / H), high = Math.min(h, (width / W) * (BOTTOM - TOP))
+  scale = width / W
+  top = clampTop((H - high / scale) / 2)
+  left = (w - width) / 2
+  const px = Math.min(2, devicePixelRatio || 1, 2100 / high)
+  canvas.style.width = `${width}px`
+  canvas.style.height = `${high}px`
+  canvas.style.top = `${(h - high) / 2}px`
+  offY = (h - high) / 2
+  scene.resize(Math.round(width * px), Math.round(high * px), scale * px, top)
+}
+let offY = 0
+const clampTop = (t) => Math.max(TOP, t)
+let wait = 0
+const sized = () => {
+  clearTimeout(wait)
+  wait = setTimeout(layout, 120)
+}
+addEventListener('resize', sized)
+layout()
+
+// ---- one thumb
+const point = (e) => ({ x: (e.clientX - left) / scale, y: (e.clientY - offY) / scale + top })
+const down = new Set()
+let thumb = null, onMark = null
+const isMark = (e) => e.clientX - left > (W - 62) * scale && e.clientY - offY < 62 * scale
+
+addEventListener('pointerdown', (e) => {
+  if (paused) return
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  e.preventDefault()
+  down.add(e.pointerId)
+  if (down.size > 1) return taken() // a second finger: he is doing something else
+  try {
+    canvas.setPointerCapture(e.pointerId)
+  } catch {}
+  if (isMark(e)) {
+    onMark = e.pointerId
+    return
+  }
+  thumb = { id: e.pointerId, ...point(e) }
+  sim.down(thumb.x, thumb.y)
+  if (e.pointerType === 'mouse') sound.wake()
+  owed = Math.max(owed, K.STEP) // the very next picture shows it
+}, { passive: false })
+addEventListener('pointermove', (e) => {
+  if (!thumb || e.pointerId !== thumb.id) return
+  Object.assign(thumb, point(e))
+  sim.move(thumb.x, thumb.y)
+})
+addEventListener('pointerup', (e) => {
+  down.delete(e.pointerId)
+  sound.wake()
+  if (onMark === e.pointerId) {
+    onMark = null
+    if (isMark(e)) openPause()
+    return
+  }
+  if (!thumb || e.pointerId !== thumb.id) return
+  thumb = null
+  sim.up()
+})
+function taken() {
+  onMark = null
+  if (!thumb) return
+  thumb = null
+  sim.cancel()
+}
+addEventListener('pointercancel', (e) => {
+  down.delete(e.pointerId)
+  if (!thumb || thumb.id === e.pointerId) taken()
+})
+for (const type of ['contextmenu', 'selectstart', 'dragstart', 'gesturestart']) addEventListener(type, (e) => e.preventDefault())
+for (const type of ['touchstart', 'touchmove']) addEventListener(type, (e) => !paused && e.cancelable && e.preventDefault(), { passive: false })
+addEventListener('blur', () => {
+  down.clear()
+  taken()
+})
+const away = () => {
+  if (document.visibilityState === 'hidden') {
+    down.clear()
+    taken()
+    sound.rest()
+    keep()
+  } else if (!paused && set.sound && sound.ctx) sound.wake()
+}
+document.addEventListener('visibilitychange', away)
+addEventListener('pagehide', () => keep())
+
+// ---- the pause page
+let paused = false
+const rows = Object.fromEntries([...pause.querySelectorAll('button')].map((b) => [b.dataset.do, b]))
+function label() {
+  rows.sound.lastElementChild.textContent = set.sound ? 'on' : 'off'
+  rows.vibration.lastElementChild.textContent = set.vibration ? 'on' : 'off'
+  rows.version.lastElementChild.textContent = set.version === 'b' ? 'on' : 'off'
+}
+let openedAt = 0
+function openPause() {
+  paused = true
+  openedAt = performance.now()
+  label()
+  pause.classList.add('open')
+  sound.rest()
+  keep()
+}
+function closePause() {
+  paused = false
+  pause.classList.remove('open')
+  if (set.sound) sound.wake()
+  last = 0
+}
+pause.addEventListener('click', (e) => {
+  const what = e.target.closest('button')?.dataset.do
+  if (!what || performance.now() - openedAt < 250) return
+  if (what === 'on') closePause()
+  if (what === 'again' || what === 'opening') {
+    sim = start(null, what === 'opening')
+    begun = false
+    keep()
+    closePause()
+  }
+  if (what === 'sound') {
+    set.sound = !set.sound
+    sound.on = set.sound
+  }
+  if (what === 'vibration') {
+    set.vibration = !set.vibration
+    buzz(12)
+  }
+  if (what === 'version') {
+    keep()
+    set.version = set.version === 'a' ? 'b' : 'a'
+    sim = start(saves[set.version], !set.seen)
+    keep()
+    closePause()
+  }
+  label()
+  keep()
+})
+
+// ---- very short ticks for what really happens
+const TICKS = { shutter: 10, window: 5, lamp: 9, land: 9, oven: 16, sneeze: 12, slap: 7, hang: 8, doorOpen: 10, meet: 16, dusk: 20 }
+function buzz(ms) {
+  if (!set.vibration) return
+  try {
+    navigator.vibrate?.(ms)
+  } catch {}
+}
+
+// ---- the clock: the rules at their own pace, a picture whenever the screen wants one
+let last = 0, owed = 0, begun = false
+const view = {}
+function frame(now) {
+  requestAnimationFrame(frame)
+  if (paused) return
+  const dt = last ? Math.min(0.1, Math.max(0, (now - last) / 1000)) : 0
+  last = now
+  owed = Math.min(0.12, owed + dt)
+  while (owed >= K.STEP) {
+    owed -= K.STEP
+    sim.step()
+    for (const e of sim.events) {
+      sound.play(e)
+      if (TICKS[e.type]) buzz(TICKS[e.type])
+      if (e.type === 'sill') set.seen = true
+      if (KEEP.has(e.type)) keep()
+    }
+    sim.events.length = 0
+  }
+  const k = owed / K.STEP, a = sim.prev, b = sim.v
+  for (const n in b) view[n] = a[n] === undefined ? b[n] : a[n] + (b[n] - a[n]) * k
+  if (thumb && sim.night.on && !sim.night.lift) {
+    // the night is where the thumb is now, not where it was at the last step
+    view.nx = thumb.x
+    view.ny = thumb.y - liftAt(thumb.y)
+  }
+  scene.draw(sim, view, dt)
+  sound.update(sim, view, dt)
+  if (!begun) begun = true
+}
+const KEEP = new Set(['up', 'taken', 'land', 'sill', 'hang', 'arrive', 'out', 'meet', 'ready', 'dusk', 'oven'])
+requestAnimationFrame(frame)
+
+// For the checks: looking only.
+window.__thumb = { get sim() { return sim }, scene, sound, set, view }
+})()
+})()
+</script>
+</body>
+</html>
