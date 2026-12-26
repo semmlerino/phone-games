@@ -22,6 +22,8 @@ export const GAMES = [
     tap: [206, 560], started: () => window.followMe.sound.ctx?.state === 'running' },
   { id: 'night', name: 'A Thumb of Night', short: 'Thumb of Night', from: 'ThumbOfNight', page: 'ThumbOfNight.html', color: '#1a1626', orientation: 'portrait', display: 'fullscreen', line: 'It is always four in the afternoon, except under your thumb. Held upright.',
     tap: [286, 320], started: () => window.__thumb.sound.ctx?.state === 'running' },
+  { id: 'thread', name: 'Loose Thread', short: 'Loose Thread', from: 'LooseThread', page: 'LooseThread.html', color: '#1c100d', orientation: 'portrait', display: 'fullscreen', line: 'Pull a thread, and an embroidered knight comes undone. Held upright.',
+    tap: [206, 600], started: () => window.__game.sound.ctx?.state === 'running' },
 ]
 export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
 export const tapOf = (g) => g.tap || [450, 200]
