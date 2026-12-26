@@ -853,7 +853,8 @@ class Sim {
     else if (this.units.some((u) => u.place >= C.GATE)) this.lost = 1
   }
   openAgain() { // the opening once more; afterwards he is back where he was
-    if (this.scene === 'panel' && this.index > 0) this.aside = { now: this.snapshot(), done: this.done }
+    if (this.scene === 'hall') this.aside = { now: this.done[LAST], done: this.done } // to the last panel as he finished it, which goes on into the hall by itself
+    else if (this.index > 0) this.aside = { now: this.snapshot(), done: this.done }
     this.done = this.done.slice(); this.enter(0)
   }
   store() {
@@ -1834,7 +1835,7 @@ function pause(on) { paused = on; fresh = false; shown = performance.now(); sure
 const tap = (id, f) => row(id).addEventListener('click', (e) => { if (!fresh && e.detail) return; sound.wake(); if (id !== 'again') sure = false; f(); words() })
 tap('on', () => pause(false))
 tap('again', () => { if (!sure) { sure = true; return } const s = new Sim({ H, version }); s.opened = true; s.enter(1); begin(s.store()); save(); pause(false) })
-tap('opening', () => { if (sim.scene === 'hall') { const d = sim.done; sim.enter(3); sim.done = d } sim.openAgain(); pic.fillPile(sim); pic.key = ''; pause(false) })
+tap('opening', () => { sim.openAgain(); pic.fillPile(sim); pic.key = ''; pause(false) })
 tap('sound', () => { set.sound = !set.sound; sound.set(set.sound); keep.set('set', set) })
 tap('buzz', () => { set.buzz = !set.buzz; keep.set('set', set); if (set.buzz) navigator.vibrate?.(12) })
 tap('other', () => { save(); const u = new URL(location.href); if (version === 'a') u.searchParams.set('version', 'b'); else u.searchParams.delete('version'); location.replace(u) })
