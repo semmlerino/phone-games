@@ -45,7 +45,8 @@ if (!send) {
   for (const f of files) for (const s of secret) if (fs.readFileSync(path.join(at, f), 'latin1').toLowerCase().includes(s.toLowerCase())) stop(`${f} holds something private (${s === name ? 'a name' : s})`)
   const good = [quiet('check', 'tools/check.mjs'), quiet('lost', 'tools/lost.mjs')].every(Boolean); if (!good) stop('a check failed, nothing was sent')
   fs.writeFileSync(SHOWN, JSON.stringify({ id, rev, key, waiting: waiting() }))
-  console.log(`\nNew in ${from} since the version on the phone:\n${git(game, 'log', '--format=  %h %s', `on-phone..${rev}`) || '  nothing'}`)
+  const before = git(game, 'tag', '-l', 'on-phone')
+  console.log(before ? `\nNew in ${from} since the version on the phone:\n${git(game, 'log', '--format=  %h %s', `on-phone..${rev}`) || '  nothing'}` : `\n${from} goes on the phone for the first time`)
   console.log(`Goes out: the ${id} folder built from ${short}${waiting() ? `, and these commits that wait here already:\n${waiting().replace(/^/gm, '  ')}` : ''}`)
   console.log(`Nothing was sent. After the yes: node tools/publish.mjs --send ${id}=${short} "What is new"`); process.exit(0)
 }

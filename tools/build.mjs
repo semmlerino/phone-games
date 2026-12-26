@@ -22,6 +22,7 @@ const LIST = [
   { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
   { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon', page: 'dist/SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
   { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
+  { id: 'friend', name: 'The Load-Bearing Friend', short: 'Load-Bearing', from: 'LoadBearingFriend', page: 'LoadBearingFriend.html', color: '#0c0709', orientation: 'landscape', display: 'fullscreen', line: 'An old ram tells how it was, and every excuse comes true. Held sideways.' },
 ]
 const mark = process.argv[2] === '--mark', asked = process.argv.slice(mark ? 3 : 2).flatMap((a) => (a === 'all' ? LIST.map((g) => g.id) : [a])).map((a) => { const [id, ...ref] = a.split('='); return { id, g: LIST.find((q) => q.id === id), ref: ref.join('=') } })
 const wrong = asked.filter((q) => !q.g || (mark && !q.ref)).map((q) => q.id)
