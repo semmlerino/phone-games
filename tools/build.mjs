@@ -4,13 +4,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 
 const root = path.resolve(import.meta.dirname, '..')
 const games = path.resolve(process.env.GAMES || path.join(root, '..'))
+// at: the branch that holds the version meant for the phone, when the folder itself has newer work he has not approved for it yet.
 // needs: words that only the version meant for the phone contains. A build without them is not copied; the published one stays.
 const LIST = [
   { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth/dist', page: 'index.html', color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
-  { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
+  { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', at: 'pause-button-phone', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
   { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift/dist', page: 'SunsetShift.html', color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
   { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
   { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon/dist', page: 'SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
@@ -30,7 +32,7 @@ const style = `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min
 
 for (const g of LIST.filter((q) => asked.includes('all') || asked.includes(q.id))) {
   const src = path.join(games, g.from), out = path.join(root, g.id)
-  let html = fs.readFileSync(path.join(src, g.page), 'utf8')
+  let html = g.at ? execFileSync('git', ['-C', src, 'show', `${g.at}:${g.page}`], { encoding: 'utf8', maxBuffer: 1e8 }) : fs.readFileSync(path.join(src, g.page), 'utf8')
   if (g.needs && !html.includes(g.needs)) { console.log(`${g.id} KEPT as published: ${path.join(src, g.page)} is not the phone version (no "${g.needs}" in it)`); continue }
   html = html.replace(/\s*<link rel="icon"[^>]*>/, '')
   html = once(html, '<title>', head(g) + (g.display === 'fullscreen' && html.includes('requestFullscreen') ? WHOLE : '') + '<title>')
