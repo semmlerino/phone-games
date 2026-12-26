@@ -3,6 +3,7 @@
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
+import { GAMES, screenOf, tapOf } from './games.mjs'
 const { chromium } = await import(process.env.PLAYWRIGHT || `${process.env.HOME}/.local/lib/node_modules/playwright/index.mjs`)
 const root = path.resolve(import.meta.dirname, '..'), out = path.join(root, 'out'), other = Object.fromEntries(process.argv.slice(2).map((a) => a.split('=')))
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.webp': 'image/webp', '.webmanifest': 'application/manifest+json' }
@@ -15,11 +16,11 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
 let bad = 0
 const say = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) bad++ }
-const UPRIGHT = ['moth', 'talon']
-await Promise.all(['moth', 'line', 'sunset', 'neon', 'talon', 'orbit', 'friend'].map(async (id) => {
+await Promise.all(GAMES.map(async (g) => {
+  const { id } = g
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--mute-audio', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-process-crash-limit'] })
   try {
-    const viewport = UPRIGHT.includes(id) ? { width: 412, height: 915 } : { width: 915, height: 412 }, context = await browser.newContext({ viewport, screen: viewport, deviceScaleFactor: 2, hasTouch: true, isMobile: true, serviceWorkers: 'block' }), page = await context.newPage(), errors = []
+    const viewport = screenOf(g), context = await browser.newContext({ viewport, screen: viewport, deviceScaleFactor: 2, hasTouch: true, isMobile: true, serviceWorkers: 'block' }), page = await context.newPage(), errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await page.addInitScript(() => {
       window.pictures = []; window.gone = new Set(); window.redrawn = new Set() // redrawn: painted since the loss
@@ -29,7 +30,7 @@ await Promise.all(['moth', 'line', 'sunset', 'neon', 'talon', 'orbit', 'friend']
       for (const k of ['drawImage', 'fillRect', 'fill', 'stroke', 'putImageData', 'fillText']) { const f = P[k]; P[k] = function (...q) { if (window.gone.has(this.canvas) && !this.isContextLost()) window.redrawn.add(this.canvas); if (k === 'drawImage' && window.gone.size && window.gone.has(q[0]) && !window.redrawn.has(q[0])) (window.blank ||= new Set()).add(q[0]); return f.apply(this, q) } }
     })
     await page.goto(`http://127.0.0.1:${server.address().port}/${id}/`); await page.waitForTimeout(2000)
-    if (id === 'moth') await page.locator('#begin').dispatchEvent('click'); else { const [x, y] = id === 'talon' ? [206, 330] : [450, 200]; await page.touchscreen.tap(x, y); await page.waitForTimeout(700); await page.touchscreen.tap(x, y + 50) }
+    if (g.press) await page.locator(g.press).dispatchEvent('click'); else { const [x, y] = tapOf(g); await page.touchscreen.tap(x, y); await page.waitForTimeout(700); await page.touchscreen.tap(x, y + 50) }
     await page.waitForTimeout(3000); await page.screenshot({ path: `${out}/${id}-lost-1.png` })
     await (await browser.newBrowserCDPSession()).send('Browser.crashGpuProcess').catch(() => {})
     await page.waitForFunction(() => window.gone.size > 0, null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(2000)

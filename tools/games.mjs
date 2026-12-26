@@ -1,0 +1,23 @@
+// Every game on the phone page, once. The build, both checks and publishing read this list, so a new game needs an entry here and icons/ID.png, and nothing else.
+//   make      how the page is built, for a game that does not keep its built page in git
+//   tap       where a finger starts it, if not in the middle; press: the button that does
+//   started   says in the page that the game is running after that; null where a game shows nothing of the kind, and then only its opening is checked
+//   asks      how often a start in a browser tab asks for the full screen, if not once; a game that never asks at all is found out by itself
+export const GAMES = [
+  { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth', page: 'dist/index.html', make: ['node', 'verify/build.mjs'], color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/,
+    press: '#begin', started: () => document.querySelector('#layout').dataset.mode !== 'cover' },
+  { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.',
+    started: () => window.drawTheLine.begun, asks: 0 },
+  { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift', page: 'dist/SunsetShift.html', make: ['npm', 'run', 'build'], color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.',
+    started: null },
+  { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.',
+    started: () => window.NR.state === 'run' },
+  { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon', page: 'dist/SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.',
+    tap: [206, 330], started: () => window.talon.state === 'play' },
+  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.',
+    started: () => window.__game.ui.started && !window.__game.ui.paused },
+  { id: 'friend', name: 'The Load-Bearing Friend', short: 'Load-Bearing', from: 'LoadBearingFriend', page: 'LoadBearingFriend.html', color: '#0c0709', orientation: 'landscape', display: 'fullscreen', line: 'An old ram tells how it was, and every excuse comes true. Held sideways.',
+    started: () => window.__game?.game.mode === 'table' },
+]
+export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
+export const tapOf = (g) => g.tap || [450, 200]

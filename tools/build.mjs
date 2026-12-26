@@ -8,22 +8,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { GAMES as LIST } from './games.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const games = path.resolve(process.env.GAMES || path.join(root, '..'))
 const TAG = 'on-phone'
 // Which commit each folder here was built from. A tag can lag behind: not moved after a release, or an old one in another checkout, which a plain fetch does not replace
 const RECORD = path.join(root, 'versions.json'), record = fs.existsSync(RECORD) ? JSON.parse(fs.readFileSync(RECORD, 'utf8')) : {}
-// make: how the page is built, for a game that does not keep its built page in git
-const LIST = [
-  { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth', page: 'dist/index.html', make: ['node', 'verify/build.mjs'], color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/ },
-  { id: 'line', name: 'Draw the Line', short: 'Draw the Line', from: 'DrawTheLine', page: 'DrawTheLine.html', color: '#1b2450', orientation: 'landscape', display: 'fullscreen', line: 'Draw the track with your finger. Held sideways.' },
-  { id: 'sunset', name: 'Sunset Shift', short: 'Sunset Shift', from: 'SunsetShift', page: 'dist/SunsetShift.html', make: ['npm', 'run', 'build'], color: '#0d0b21', orientation: 'landscape', display: 'fullscreen', line: 'Drift down to the beach road. Held sideways.' },
-  { id: 'neon', name: 'Neon Railblade', short: 'Railblade', from: 'NeonRailblade', page: 'NeonRailblade.html', color: '#0d0b26', orientation: 'landscape', display: 'fullscreen', line: 'Run along the train roofs, sword in hand. Held sideways.' },
-  { id: 'talon', name: 'Steel Talon', short: 'Steel Talon', from: 'SteelTalon', page: 'dist/SteelTalon.html', color: '#0e6f80', orientation: 'portrait', display: 'fullscreen', line: 'Shoot the planes down and catch the pilots. Held upright.' },
-  { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.' },
-  { id: 'friend', name: 'The Load-Bearing Friend', short: 'Load-Bearing', from: 'LoadBearingFriend', page: 'LoadBearingFriend.html', color: '#0c0709', orientation: 'landscape', display: 'fullscreen', line: 'An old ram tells how it was, and every excuse comes true. Held sideways.' },
-]
 const mark = process.argv[2] === '--mark', asked = process.argv.slice(mark ? 3 : 2).flatMap((a) => (a === 'all' ? LIST.map((g) => g.id) : [a])).map((a) => { const [id, ...ref] = a.split('='); return { id, g: LIST.find((q) => q.id === id), ref: ref.join('=') } })
 const wrong = asked.filter((q) => !q.g || (mark && !q.ref)).map((q) => q.id)
 if (!asked.length || wrong.length) { console.error(`${wrong.length ? `not understood: ${wrong.join(', ')}. ` : ''}Name the games, as in the first lines of tools/build.mjs: ${LIST.map((g) => g.id).join(', ')}, or all`); process.exit(2) }

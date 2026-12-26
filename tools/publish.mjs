@@ -7,13 +7,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { GAMES } from './games.mjs'
 const root = path.resolve(import.meta.dirname, '..'), games = path.resolve(process.env.GAMES || path.join(root, '..'))
 const PAGE = process.env.PAGE || 'https://semmlerino.github.io/phone-games/', WAIT = +(process.env.LIVE_WAIT || 300), SHOWN = path.join(root, 'out', 'shown.json')
 const stop = (why) => { console.error(`STOPPED: ${why}`); process.exit(1) }
 const git = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { maxBuffer: 1e9, stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim()
 const argv = process.argv.slice(2), send = argv[0] === '--send' && !!argv.shift(), [id, ...r] = (argv[0] || '').split('='), ref = r.join('='), message = argv[1]
 if (!id || !ref || argv.length > 2 || (send && !message)) { console.error('One game at a time, with its version: node tools/publish.mjs orbit=REF, then node tools/publish.mjs --send orbit=REF "What is new"'); process.exit(2) }
-const from = fs.readFileSync(path.join(root, 'tools/build.mjs'), 'utf8').match(new RegExp(`id: '${id}'.*?from: '(\\w+)'`))?.[1]; if (!from) stop(`tools/build.mjs has no game ${id}`)
+const from = GAMES.find((g) => g.id === id)?.from; if (!from) stop(`tools/games.mjs has no game ${id}`)
 const game = path.join(games, from), rev = git(game, 'rev-parse', '--verify', `${ref}^{commit}`), short = rev.slice(0, 7), MINE = [id, 'versions.json', 'index.html']
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-publish-')); process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }))
 const at = send ? root : path.join(tmp, 'PhoneGames') // where it is built: building empties the game's folder first
