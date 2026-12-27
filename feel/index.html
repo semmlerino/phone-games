@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>Fühlen</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d14">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+html, body { margin: 0; height: 100%; background: #07080d; overflow: hidden; overscroll-behavior: none; touch-action: none; position: fixed; inset: 0;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+canvas { position: absolute; display: block; touch-action: none; }
+#mark { position: absolute; width: 44px; height: 44px; padding: 0; border: 0; background: none; opacity: .42; touch-action: none; }
+#mark::before, #mark::after { content: ''; position: absolute; top: 14px; width: 3px; height: 16px; border-radius: 2px; background: #e9dcc0; }
+#mark::before { left: 16px; } #mark::after { left: 25px; }
+#pause { position: absolute; inset: 0; background: #0b0d14; display: flex; flex-direction: column; justify-content: center; align-items: center; touch-action: none; }
+#pause[hidden], #mark[hidden] { display: none; }
+#pause button { width: min(100%, 412px); min-height: 64px; padding: 0 40px; border: 0; background: none; color: #e9dcc0; font: 20px/1.3 Georgia, 'Noto Serif', serif; text-align: left; touch-action: none; }
+#pause button:active { background: #1c1a1c; }
+</style>
+</head>
+<body>
+<canvas id="picture"></canvas>
+<button id="mark" aria-label="Pause"></button>
+<div id="pause" hidden></div>
+<script>
+(() => {
+'use strict';
+// ---- src/constants.js
+// Every number that is tuned, in one place. Lengths are points of the upright picture (412 wide), times are seconds,
+// a force of 1 is about what a calm arm holds. "Up" is towards the other one, "down" is towards him.
+const K = {
+  STEP: 1 / 240, // the rules run at this rate, whatever the screen shows
+  LEAD: 0.36, // THE GAP: how long the blade knows before the shoulders and the face show it
+
+  WIDE: 412, LOW: 839, HIGH: 915, // the picture; anything between LOW and HIGH is filled
+  THUMB: 70, // the crossing is drawn this far above the resting thumb
+
+  // his own hand
+  TIP: 0.8, // of the bend: how far the point of a bent blade stays behind the hand
+  PRESS: 16, // a resting hand leans this far into the other blade
+  HAND: 1 / 45, // force for each point the thumb is ahead of the hand
+  HAND_MAX: 1.3,
+  HAND_LAG: 0.016, // seconds the free hand is behind the thumb
+  SIDE_MAX: 900, // points a second sideways
+  SLIP: 0.5, // friction: how much of the pressure holds the blade when it wants to slide
+  AHEAD: 62, // a thumb further ahead of a blocked hand than this adds nothing, so the starting place comes along and turning back answers at once
+  UP_MAX: 135, DOWN_MAX: 150, SIDE_REACH: 105,
+  ROOM: 95, // a thumb put down so low that it has less than this to give way goes further with less
+
+  // the steel
+  BEND: 1 / 30, // force for each point both blades bend together
+  OWN_LEVER: 265, OTHER_LEVER: 128, // hilt to crossing at rest
+  LEVER_POWER: 2, // near the hilt strong, near the tip weak
+  OWN_SHIFT: 0.25, OTHER_SHIFT: 0.55, // how much the crossing runs along each blade for a point it moves
+
+  // the other hand
+  BASE: 0.36,
+  GUARD: 1 / 27, // force for each point it is pushed back
+  GUARD_MAX: 1.55,
+  FOLLOW_DOWN: 38, // how far it follows a hand that gives way, without meaning anything by it
+  HEAVY: 0.0042, LIMP: 0.0011, // how sluggishly it moves: held, soft
+  FOLLOW: 1150, FOLLOW_THROWN: 45, // how fast it follows sideways: awake, with the weight thrown forward
+
+  OFF: 40, // sideways distance at which the own blade is off the other one
+  JACKET: 64, // the own point reaches the jacket when the hand is this far up
+  JACKET_NEARER: 34, // and so much sooner when the other one has fallen forward
+  MINE: -84, // the other point reaches him when the crossing has come down to here
+  EMPTY_FORCE: 0.13, // a shove that meets less than this has run into the empty
+  TRAP: 42, // how far his point may follow a pretended softness before it closes
+
+  // a quiet hand is a strong hand
+  RESTLESS: 215, RESTLESS_SPAN: 75, RESTLESS_MEMORY: 0.6, LIGHT: 0.12,
+  THROWS: 0.55, // a blade lighter than this gives nobody anything to fall over
+
+  // the rests between
+  MEET: 0.26, // blades come together
+  APART: 0.72, // both have stepped back and come again (after a touch)
+  LANDS: 0.25, NOD: 0.58, // the point rests on the jacket for a moment, then the nod
+  SALUTE: 0.62,
+  WON: 2.2, CHANGE: 1.9, CHANGE_DARK: 3.3, // the nod; one goes and the next comes; the lamp goes down
+  LEAVES: 0.75, COMES: 0.8,
+  END: 2.4, // the lamp comes back, she says her line
+};
+
+// How each of them fences. Weights are for what comes next; times in seconds,
+// pace in points a second.
+const PEOPLE = {
+  agathe: { // honest and slow
+    wait: [1.2, 2.2], does: { soft: 1, shove: 1 }, twice: 2,
+    soft: { fall: 0.1, lasts: 1.35 }, shove: { load: 0.55, weight: 2.5, grow: 0, most: 2.5, pace: 85, haste: 0 }, empty: 1.7,
+  },
+  bruno: { // always leans, a little harder each time
+    wait: [0.9, 1.7], does: { shove: 1 }, twice: 99,
+    soft: { fall: 0.1, lasts: 1 }, shove: { load: 0.5, weight: 2.35, grow: 0.25, most: 3.4, pace: 90, haste: 9 }, empty: 1.35,
+  },
+  klara: { // plays the tired one; her blade trembles before she pretends
+    wait: [0.9, 1.9], does: { soft: 0.2, shove: 0.34, feint: 0.46 }, twice: 2,
+    soft: { fall: 0.1, lasts: 0.95 }, shove: { load: 0.4, weight: 2.7, grow: 0, most: 2.7, pace: 115, haste: 0 }, empty: 1.15,
+    feint: { tremble: 0.45, hertz: 8, shake: 0.5, fall: 0.1, lasts: 0.85 },
+  },
+  dark: { // Agathe again, with the lamp turned down
+    wait: [1.1, 2.1], does: { soft: 1, shove: 1 }, twice: 2,
+    soft: { fall: 0.1, lasts: 1.15 }, shove: { load: 0.45, weight: 2.6, grow: 0, most: 2.6, pace: 100, haste: 0 }, empty: 1.45,
+  },
+};
+const BOUTS = ['agathe', 'bruno', 'klara', 'dark'];
+// After a bout, never needed. His question is answered by the blade, not here.
+const LINES = ['Good. My tea is getting cold.', 'Door frames never do that to me.', 'And I yawned so nicely!', 'You see. Nobody needs the lamp.'];
+
+// ---- src/sim.js
+// The rules, without a picture and without a sound. step(s, thumb) moves the fight on by K.STEP; what happened is in s.events.
+//
+// Two blades, each held at one end by a hand that can push so hard and no harder, touch at one point. me.y and her.y are how far
+// each hand has brought its blade along the line between them (up is towards the other one). Where they overlap both blades bend, and
+// the bend is the pressure s.F. Nothing here recognises a gesture: a bout is won when the own point is past the other blade and at the
+// jacket (me.y >= jacket), and that is only possible when the other hand gives, or when the own blade has gone round.
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const soft = (t) => { const k = clamp(t, 0, 1); return k * k * (3 - 2 * k); };
+const toward = (v, to, tau) => v + (to - v) * Math.min(1, K.STEP / tau);
+
+function rand(s) {
+  s.seed = (s.seed + 0x6d2b79f5) >>> 0;
+  let t = s.seed;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function create({ seed = 1, bout = 0, teach = true, seen = 0, b = false, greet = false, fooled = true } = {}) {
+  const s = {
+    seed: seed >>> 0, t: 0, n: 0, b, bout, teach, stage: 0,
+    fooled, // whether he has met the pretended softness before; the first time it comes first
+    seen, // how often the shove has been shown and answered; the first two times the world waits
+    phase: 'rest', pt: 0, first: true, fresh: true, greet, salute: 0, still: 0, open: false, home: 0, shiver: 0, hit: 0, line: '', auto: 1,
+    down: false, tx: 0, ty: 0, px: 0, py: 0, ox: 0, oy: 0, deep: 1, // the thumb: wanted place of the hand, last place, where it began
+    me: { x: 0, y: 0, force: 0, vx: 0, vy: 0, speed: 0, quiet: 1, off: 0, tip: 0 },
+    her: { x: 0, y: 0, force: 0, mode: 'idle', mt: 0, wait: 1.5, leans: 0, same: 0, last: '', trust: 0, hold: false, block: 0, fast: 0, keep: 0 },
+    side: 1, // on which side of the other blade his hand is: 1 right, -1 left (runs smoothly between them)
+    F: 0, c: 0, touch: false, join: 0, // the pressure, how far the crossing has moved, whether steel is on steel
+    dist: 0.3, // 0 within reach, 1 stepped back
+    lean: 0, slump: 0, fall: 0, // what the body shows; it follows K.LEAD behind the blade
+    tells: [], lost: 0, hint: null, dark: 0, events: [],
+  };
+  s.dark = BOUTS[bout] === 'dark' ? 1 : 0;
+  return s;
+}
+
+const who = (s) => PEOPLE[BOUTS[s.bout]];
+const emit = (s, type, more) => s.events.push({ type, t: s.t, ...more });
+const go = (s, phase) => { s.phase = phase; s.pt = 0; };
+const within = (s, [a, b]) => a + (b - a) * rand(s);
+
+function mode(s, name) {
+  const h = s.her;
+  h.mode = name; h.mt = 0;
+  const shown = { soft: [0, 1], feint: [0, 1], shove: [1, 0], idle: [0, 0], recover: [0, 0] }[name];
+  if (shown) s.tells.push({ t: s.t + (name === 'recover' ? 0 : K.LEAD), lean: shown[0], slump: shown[1] });
+  if (name === 'soft' || name === 'shove' || name === 'feint' || name === 'tremble' || name === 'empty') emit(s, name);
+}
+
+function idle(s, wait) { mode(s, 'idle'); s.her.hold = false; s.her.wait = wait ?? within(s, who(s).wait); s.hint = null; }
+
+// What comes next. While she teaches, it is fixed and waits for him; later it is drawn, never the same one too often in a row.
+function next(s) {
+  const p = who(s), h = s.her;
+  if (s.teach && s.bout === 0) {
+    const what = ['soft', 'soft', 'shove'][s.stage];
+    h.hold = true; s.hint = { kind: what, t: 0, side: -1 };
+    return mode(s, what);
+  }
+  const names = Object.keys(p.does).filter((k) => !(k === h.last && h.same >= p.twice));
+  let r = rand(s) * names.reduce((n, k) => n + p.does[k], 0), what = names[0];
+  for (const k of names) { r -= p.does[k]; if (r <= 0) { what = k; break; } }
+  if (!s.fooled && p.does.feint) { what = 'feint'; s.fooled = true; }
+  h.same = what === h.last ? h.same + 1 : 1; h.last = what;
+  if (what === 'shove') {
+    h.leans++;
+    if (s.seen < 2 || s.lost >= 2) { h.hold = true; s.hint = { kind: 'shove', t: 0, side: 1 }; }
+  }
+  mode(s, what === 'feint' ? 'tremble' : what);
+}
+
+// The thumb: how far it has gone from where it was put down. Beyond the reach of the arm the starting place comes along,
+// so that turning back answers at once.
+function hand(s, thumb) {
+  if (thumb.down && !s.down) { s.ox = thumb.x; s.oy = thumb.y; s.px = thumb.x; s.py = thumb.y; s.me.speed = s.me.vx = s.me.vy = 0; }
+  s.down = thumb.down;
+  if (!thumb.down) { s.tx = toward(s.tx, 0, 0.12); s.ty = toward(s.ty, 0, 0.12); return; }
+  if (s.phase !== 'fight') { const k = K.STEP / 0.3; s.ox += (thumb.x - s.ox) * k; s.oy += (thumb.y - s.oy) * k; }
+  let x = thumb.x - s.ox, y = s.oy - thumb.y; if (y < 0) y *= s.deep;
+  if (Math.abs(x) > K.SIDE_REACH) { const to = clamp(x, -K.SIDE_REACH, K.SIDE_REACH); s.ox += x - to; x = to; }
+  if (y > K.UP_MAX || y < -K.DOWN_MAX) { const to = clamp(y, -K.DOWN_MAX, K.UP_MAX); s.oy -= y - to; y = to; }
+  const most = s.me.y - K.PRESS + K.AHEAD; if (s.phase === 'fight' && s.touch && y > most) { s.oy -= y - most; y = most; }
+  s.tx = x; s.ty = y;
+  // restless: much way, but none of it leads anywhere
+  const m = s.me, vx = (thumb.x - s.px) / K.STEP, vy = (thumb.y - s.py) / K.STEP, k = K.STEP / K.RESTLESS_MEMORY;
+  s.px = thumb.x; s.py = thumb.y;
+  m.vx += (vx - m.vx) * k; m.vy += (vy - m.vy) * k; m.speed += (Math.hypot(vx, vy) - m.speed) * k;
+  const waste = Math.max(0, m.speed - Math.hypot(m.vx, m.vy) - K.RESTLESS) / K.RESTLESS_SPAN;
+  m.quiet = Math.max(K.LIGHT, 1 / (1 + waste * waste));
+}
+
+// How hard the other hand wants to push just now.
+function wants(s) {
+  const h = s.her, p = who(s), t = h.mt;
+  const guard = clamp(K.BASE + (h.y - h.keep) * K.GUARD, 0, K.GUARD_MAX) + 0.03 * Math.sin(s.t * 2.1);
+  if (h.mode === 'soft') return Math.max(0, guard * Math.max(0.1, 1 - t / p.soft.fall));
+  if (h.mode === 'tremble') return guard + p.feint.shake * Math.sin(t * p.feint.hertz * 6.2832) * Math.min(1, t / 0.08);
+  if (h.mode === 'feint') return Math.max(0, guard * Math.max(0.16, 1 - t / p.feint.fall));
+  if (h.mode === 'shove') {
+    const w = Math.min(p.shove.most, p.shove.weight + p.shove.grow * Math.max(0, h.leans - 1));
+    return guard + (w - K.BASE) * clamp(0.12 + t / p.shove.load, 0, 1);
+  }
+  return guard;
+}
+
+// A shove comes on with the weight of a body, not with the speed of a hand: whoever gives way faster than this is out from under it.
+function pace(s) {
+  const h = s.her, p = who(s).shove;
+  return (p.pace + p.haste * Math.min(4, Math.max(0, h.leans - 1))) * (0.5 + 0.5 * clamp(h.mt / p.load, 0, 1));
+}
+
+function fight(s) {
+  const m = s.me, h = s.her, p = who(s);
+  h.mt += K.STEP;
+  const own = Math.pow(K.OWN_LEVER / (K.OWN_LEVER + K.OWN_SHIFT * s.c), K.LEVER_POWER);
+  const other = Math.pow(K.OTHER_LEVER / (K.OTHER_LEVER - K.OTHER_SHIFT * clamp(s.c, -90, 90)), K.LEVER_POWER);
+  const reach = K.JACKET - K.JACKET_NEARER * s.fall;
+
+  // where the steel is, and how hard it presses
+  const gap = m.x - h.x;
+  m.off = h.mode === 'empty' ? (Math.abs(gap) > K.OFF ? Math.sign(gap) : 0) : 0;
+  const edge = h.mode === 'empty' ? h.block : h.y;
+  s.F = m.off ? 0 : Math.max(0, (m.y - edge) * K.BEND);
+  const was = s.touch; s.touch = s.F > 0.004;
+  if (s.touch && !was && s.t - s.lastClack > 0.2) { s.lastClack = s.t; emit(s, 'clack', { force: Math.min(1, 0.3 + Math.abs(m.vy) / 900) }); }
+
+  // his hand
+  m.force = clamp((s.ty + K.PRESS - m.y) * K.HAND, -K.HAND_MAX * 2, K.HAND_MAX * m.quiet * own);
+  const lag = K.HAND_LAG / (0.25 + 0.75 * m.quiet);
+  m.y += ((m.force - s.F) / K.HAND) * (K.STEP / lag);
+  m.tip = m.y - (s.F / K.BEND) * K.TIP; // a bent blade's point stays behind its hand
+  const wantX = s.tx - m.x, pull = Math.abs(wantX) * K.HAND * 1.6, held = s.touch ? clamp(1 - (s.F * K.SLIP) / Math.max(pull, 0.001), 0, 1) : 1;
+  m.x += clamp((wantX / lag) * held * (0.3 + 0.7 * m.quiet), -K.SIDE_MAX, K.SIDE_MAX) * K.STEP;
+
+  // the other hand
+  h.keep = clamp(toward(h.keep, clamp(s.c, -K.FOLLOW_DOWN, 0), 0.5), -K.FOLLOW_DOWN, 0);
+  h.force = wants(s);
+  if (h.mode === 'empty') {
+    // the weight goes on without anything to lean on, down and past him, away from the side he goes to
+    h.y = toward(h.y, -105, 0.13);
+    const away = Math.abs(gap) > 4 ? -Math.sign(gap) : -h.fast || 1;
+    h.x += clamp(away * 26 - h.x, -1, 1) * K.FOLLOW_THROWN * K.STEP;
+    s.fall = toward(s.fall, 1, 0.13);
+    if (!h.hold && h.mt > p.empty) { mode(s, 'recover'); h.y = Math.min(h.y, m.y); }
+  } else {
+    const soft = h.mode === 'tremble' ? 0.45 : h.mode === 'soft' || h.mode === 'feint' ? clamp(h.mt / 0.07, 0, 1) : 0, slow = K.HEAVY + (K.LIMP - K.HEAVY) * soft;
+    let v = clamp((s.F - h.force * (h.mode === 'shove' ? 1 : Math.min(1, other))) / slow, h.mode === 'shove' ? -pace(s) : -330, 900);
+    if (h.hold && h.mode === 'shove' && h.y < -44) v = Math.max(v, (-44 - h.y) * 6);
+    if (!s.touch && h.mode !== 'shove') v = Math.max(v, (h.keep - 2 - h.y) / 0.06); // stands where it stood
+    h.y += v * K.STEP;
+    const awake = h.mode === 'shove' ? clamp(1 - (h.mt - 0.1) / 0.4, 0.05, 1) : 1;
+    h.x += clamp((m.x - h.x) / 0.03, -K.FOLLOW * awake, K.FOLLOW * awake) * K.STEP;
+    s.fall = toward(s.fall, 0, 0.16);
+  }
+  if (h.mode === 'recover' && h.mt > 0.3) idle(s);
+
+  s.shiver = toward(s.shiver, h.mode === 'tremble' ? 1 : 0, 0.05);
+  // the crossing: both blades bend towards each other, the weaker place of a blade more
+  s.c = s.touch ? m.y - (m.y - edge) * 0.5 : m.y;
+  s.join = toward(s.join, s.touch ? 1 : 0, 0.022);
+  if (m.off) s.side = toward(s.side, m.off, 0.07);
+  s.home = toward(s.home, m.off || h.mode === 'soft' ? clamp(m.tip / reach, 0, 1) ** 2 : 0, 0.03); // the nearer, the more the point goes to the middle of the jacket
+
+  // what the other one is up to
+  if (h.mode === 'idle') {
+    if (s.teach && s.bout === 0 && s.stage === 0) { // first he feels that pushing meets a push; that waits for him
+      if (!s.hint) s.hint = { kind: 'press', t: 0, side: 0 };
+      if (s.ty > 12) h.trust += K.STEP;
+      if (h.trust > 0.75) { h.trust = 0; next(s); }
+    } else if ((h.wait -= K.STEP * (s.F > 0.12 ? 1 : 0.5)) <= 0) { h.trust = 0; next(s); }
+  } else if (h.mode === 'soft') {
+    if (!h.hold && h.mt > p.soft.lasts) idle(s);
+  } else if (h.mode === 'tremble') {
+    if (h.mt > p.feint.tremble) mode(s, 'feint');
+  } else if (h.mode === 'feint') {
+    if (m.tip > K.TRAP) { emit(s, 'trap'); return touched(s); }
+    if (h.mt > p.feint.lasts) { emit(s, 'noticed'); h.leans++; h.trust = 0; mode(s, 'shove'); }
+  } else if (h.mode === 'shove') {
+    if (s.F > 0.25) h.trust += K.STEP; // it has begun to lean on his blade
+    const gone = s.F < K.EMPTY_FORCE || Math.abs(gap) > K.OFF;
+    if (gone && h.trust > 0.1 && m.quiet > K.THROWS) {
+      h.fast = Math.sign(gap) || 0; h.block = Math.min(m.y + 10, 0); mode(s, 'empty');
+      if (s.b) s.auto = Math.abs(s.tx) > 6 ? Math.sign(s.tx) : (s.auto === 1 ? -1 : 1);
+      if (s.hint) s.hint = { ...s.hint, kind: 'round', t: 0 };
+    } else if (!h.hold && ((s.touch && s.c < K.MINE) || h.y < K.MINE - 12)) return touched(s);
+  }
+  if (m.tip >= reach && (h.mode !== 'empty' || m.off)) return touches(s);
+}
+
+// his point is at the jacket
+function touches(s) {
+  const how = s.her.mode === 'empty' ? 'round' : 'through', taught = s.her.hold;
+  if (taught && how === 'round') s.seen = Math.min(2, s.seen + 1);
+  s.lost = 0;
+  emit(s, 'tap', { by: 'me', how }); if (s.hint) s.hint.done = true;
+  go(s, 'tapHer');
+}
+// the other point is at his chest: a tap, a nod, once more
+function touched(s) { s.lost++; s.hint = null; s.tells = [{ t: s.t + 0.2, lean: 0, slump: 0 }]; go(s, 'tapMe'); }
+
+function settle(s, dist, tau) { // outside a fight both blades go back to where they rest
+  const m = s.me, h = s.her;
+  s.dist = toward(s.dist, dist, tau); s.F = toward(s.F, 0, 0.05); s.touch = false; s.join = toward(s.join, 0, 0.03); m.off = 0;
+  m.y = toward(m.y, clamp(s.ty * 0.5, -40, 30) * (dist ? 0.6 : 1), 0.05); m.x = toward(m.x, clamp(s.tx * 0.5, -30, 30), 0.05);
+  h.y = toward(h.y, 0, 0.09); h.x = toward(h.x, m.x, 0.09); s.c = toward(s.c, m.y, 0.05);
+  if (s.phase !== 'tapHer') s.home = toward(s.home, 0, 0.06);
+  s.fall = toward(s.fall, 0, 0.14); s.side = toward(s.side, s.side < 0 ? -1 : 1, 0.05);
+}
+function quietly(s) { s.shiver = 0; s.hit = 0; s.tells.length = 0; s.tells.push({ t: s.t, lean: 0, slump: 0 }); s.her.mode = 'idle'; s.her.hold = false; s.her.mt = 0; s.her.trust = 0; }
+
+function step(s, thumb) {
+  s.t += K.STEP; s.n++; s.pt += K.STEP;
+  if (s.hint) s.hint.t += K.STEP;
+  hand(s, thumb);
+  if (s.b) { // the second version: the thumb only pushes and gives way
+    if (s.phase === 'fight' && s.her.mode === 'empty') s.tx = s.auto * (K.OFF + 24); else { s.tx = 0; }
+  }
+  while (s.tells.length > 1 && s.tells[1].t <= s.t) s.tells.shift();
+  const tell = s.tells[0] && s.tells[0].t <= s.t ? s.tells[0] : { lean: 0, slump: 0 };
+  s.lean = toward(s.lean, tell.lean, 0.11); s.slump = toward(s.slump, tell.slump, 0.14);
+
+  if (s.phase === 'fight') {
+    if (!s.down) { quietly(s); s.hint = null; emit(s, 'apart'); go(s, 'rest'); } else { s.dist = toward(s.dist, 0, 0.05); fight(s); }
+  } else if (s.phase === 'rest') {
+    settle(s, s.fresh ? 0.3 : 1, 0.12);
+    // The first touch after the page was opened is the salute. Whether the thumb then stays or lifts makes no difference to it; lifting
+    // lets the browser start the sound, so the finger that is shown asks for a tap.
+    if (s.down) { s.first = false; if (s.greet) { s.greet = false; emit(s, 'salute'); go(s, 'salute'); } else { emit(s, 'near'); go(s, 'meet'); } }
+  } else if (s.phase === 'salute') {
+    settle(s, 0.3, 0.12); const k = s.pt / K.SALUTE; s.salute = Math.sin(Math.PI * clamp(k, 0, 1)) ** 0.8;
+    if (k >= 1) { s.salute = 0; if (s.down) emit(s, 'near'); go(s, s.down ? 'meet' : 'rest'); }
+  } else if (s.phase === 'meet') {
+    settle(s, 0, 0.07);
+    if (!s.down) { emit(s, 'apart'); go(s, 'rest'); } else if (s.pt >= K.MEET) begin(s);
+  } else if (s.phase === 'tapMe') {
+    settle(s, s.pt > 0.32 ? 0.8 : 0, 0.09); s.hit = soft(s.pt / 0.14) * (1 - soft((s.pt - 0.34) / 0.18)); if (s.pt >= 0.1 && s.pt - K.STEP < 0.1) emit(s, 'tap', { by: 'her' });
+    if (s.pt >= K.APART) { quietly(s); go(s, s.down ? 'meet' : 'rest'); }
+  } else if (s.phase === 'tapHer') {
+    s.home = toward(s.home, s.pt < K.LANDS + 0.02 ? 1 : 0, s.pt < K.LANDS + 0.02 ? 0.018 : 0.1);
+    if (s.pt < K.LANDS) { s.F = toward(s.F, 0.8, 0.03); s.touch = false; s.join = toward(s.join, 0, 0.02); s.me.y = toward(s.me.y, K.JACKET + 5, 0.03); } else settle(s, 0.8, 0.12);
+    if (s.pt >= K.LANDS + K.NOD) {
+      const more = s.teach && s.bout === 0 && s.stage < 2;
+      quietly(s); s.hint = null;
+      if (more) { s.stage++; go(s, s.down ? 'meet' : 'rest'); } else { emit(s, 'won', { bout: s.bout }); go(s, 'won'); }
+    }
+  } else if (s.phase === 'won') {
+    settle(s, 1, 0.14);
+    if (s.pt >= (s.bout === BOUTS.length - 1 ? 0.2 : K.WON)) {
+      if (s.bout === BOUTS.length - 1) { emit(s, 'end'); go(s, 'end'); } else { s.bout++; s.lost = 0; s.her.leans = 0; s.her.same = 0; s.her.last = ''; emit(s, 'change', { bout: s.bout }); go(s, 'change'); }
+    }
+  } else if (s.phase === 'change') {
+    settle(s, 1, 0.14);
+    if (s.pt >= (BOUTS[s.bout] === 'dark' ? K.CHANGE_DARK : K.CHANGE)) { emit(s, 'ready', { bout: s.bout }); go(s, s.down ? 'meet' : 'rest'); }
+  } else { // the end plays at its own pace whatever the thumb does, and its last picture stays
+    settle(s, 1, 0.2); s.still = s.down ? 0 : s.still + K.STEP;
+    if (s.open && s.down) emit(s, 'again'); else if (s.pt > K.END + 3 && s.still > 1) s.open = true;
+  }
+}
+
+function begin(s) { // steel on steel; the hand goes on from where it is
+  s.ox = s.px - s.me.x; s.oy = s.py + s.me.y; s.her.y = s.me.y + 2; s.her.keep = 0; s.her.x = s.me.x;
+  s.deep = clamp(K.ROOM / Math.max(1, K.LOW - 24 - s.oy), 1, 3); s.lastClack = s.t;
+  s.fresh = false; emit(s, 'meet'); go(s, 'fight'); idle(s, s.teach && s.bout === 0 && s.stage ? 1.0 : undefined);
+}
+
+// ---- src/pose.js
+// Where everything is in the picture, worked out from the rules: both blades with their bend, the crossing, the hands.
+// Points of the upright picture, 412 wide; y grows downwards here.
+const MID = 206, CROSS = 452;
+const lerp = (a, b, k) => a + (b - a) * k;
+
+// the few numbers a picture needs; the picture is drawn between two of these
+function look(s) {
+  return {
+    mx: s.me.x, my: s.me.y, hx: s.her.x, hy: s.her.y, F: s.F, c: s.c, side: s.side, dist: s.dist, lean: s.lean, slump: s.slump, fall: s.fall,
+    off: Math.abs(s.me.off), t: s.t, touch: s.join, salute: s.salute, home: s.home, hit: s.hit, shiver: s.shiver * Math.sin(s.her.mt * 50.27),
+  };
+}
+function between(a, b, k) { const v = {}; for (const n in b) v[n] = lerp(a[n], b[n], k); return v; }
+
+// A blade from the hand through the crossing and on to the point. The steel bows between the hand and the crossing and is straight
+// beyond it, because nothing presses on it there.
+function blade(hand, by, over, bow) {
+  const dx = by.x - hand.x, dy = by.y - hand.y, long = Math.hypot(dx, dy), a = Math.atan2(dy, dx), at = [], n = 9;
+  const a0 = a - bow, a1 = a + bow * 0.8, h = long / 3;
+  const p1 = { x: hand.x + Math.cos(a0) * h, y: hand.y + Math.sin(a0) * h }, p2 = { x: by.x - Math.cos(a1) * h, y: by.y - Math.sin(a1) * h };
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, u = 1 - t;
+    at.push({ x: u * u * u * hand.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * by.x, y: u * u * u * hand.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * by.y, s: (long * t) / (long + over) });
+  }
+  for (let i = 1; i <= 5; i++) at.push({ x: by.x + (Math.cos(a1) * over * i) / 5, y: by.y + (Math.sin(a1) * over * i) / 5, s: (long + (over * i) / 5) / (long + over) });
+  return { at, tip: at[at.length - 1], hand, angle: a0, end: a1 };
+}
+
+function pose(v, away = 0, aim = null) { // away: how far the other one has walked off
+  const near = 1 - v.dist, wide = 0.82, sd = v.side;
+  const cx = MID + v.mx * wide, cy = CROSS - v.c;
+  // his own
+  const own = { x: MID + v.mx + sd * 46, y: 742 - v.my * 0.8 + v.dist * 74 };
+  const through = { x: cx - sd * v.dist * 4, y: lerp(CROSS - v.my + v.dist * 92, cy, v.touch) };
+  const bow = v.F * 0.17 * sd;
+  const jacket = aim || { x: MID + v.hx * 0.12, y: 264 + v.fall * 26 };
+  let beyond = 128;
+  if (v.home > 0.001) { // the point goes where it is meant to land
+    const k = v.home, d = Math.hypot(jacket.x - own.x, jacket.y - own.y), u = Math.min(1, (d - 118) / d);
+    through.x = lerp(through.x, own.x + (jacket.x - own.x) * u, k); through.y = lerp(through.y, own.y + (jacket.y - own.y) * u, k); beyond = lerp(beyond, 118, k);
+  }
+  if (v.hit > 0.001) { through.x += sd * 62 * v.hit; through.y += 30 * v.hit; } // beaten aside
+  const mine = blade(own, through, beyond, bow);
+  // as long as the other blade holds it off, the point is beside the jacket and not on it
+  const aside = 30 * Math.min(1, v.F / 1.1) * v.touch * (1 - v.home); for (const q of mine.at) { const u = Math.max(0, q.s - 0.7) / 0.3; q.x -= sd * aside * u * u; q.y += aside * 0.35 * u * u; }
+  // the other one's
+  const grip = { x: MID + v.hx * wide + sd * (31 + v.fall * 10), y: 343 - v.hy * 0.42 - v.dist * 16 + v.fall * 34 };
+  const hers = { x: lerp(MID + v.hx * wide - v.fall * sd * 8, cx, v.touch), y: lerp(CROSS - v.hy - v.dist * 40 + v.fall * 8, cy, v.touch) };
+  if (away) { hers.x = lerp(hers.x, grip.x - 26, away); hers.y = lerp(hers.y, grip.y + 84, away); }
+  if (v.hit > 0.001) { grip.y += 46 * v.hit; hers.x = lerp(hers.x, MID - sd * 4, v.hit); hers.y = lerp(hers.y, 560, v.hit); } // the point comes at him
+  let other = blade(grip, hers, 118 - v.dist * 30 - away * 24 + v.hit * 150, v.F * 0.2 * sd);
+  if (v.shiver) for (const q of other.at) q.x += v.shiver * 4.5 * Math.sin(q.s * 5.2) * sd; // a hand that trembles: the blade shivers from end to end
+  if (v.salute > 0.001) { // both blades come up, upright before the face
+    const k = v.salute, lift = (b, from, a, long) => { const at = []; for (let i = 0; i <= 14; i++) { const s = i / 14; at.push({ x: from.x + Math.cos(a) * long * s, y: from.y + Math.sin(a) * long * s, s }); } return { at, tip: at[14], hand: from, angle: a, end: a }; };
+    const l0 = Math.hypot(other.tip.x - grip.x, other.tip.y - grip.y), a0 = other.angle;
+    other = lift(other, { x: lerp(grip.x, MID - 4, k), y: lerp(grip.y, 292, k) }, lerp(a0, a0 + Math.PI * 1.02 * sd, k), lerp(l0, 176, k) * (1 - 0.35 * Math.sin(Math.PI * k)));
+    const l1 = Math.hypot(mine.tip.x - own.x, mine.tip.y - own.y), a1 = mine.angle;
+    Object.assign(mine, lift(mine, { x: lerp(own.x, MID + sd * 40, k), y: lerp(own.y, 700, k) }, lerp(a1, -Math.PI / 2 + sd * 0.03, k), l1));
+  }
+  return { mine, other, cross: { x: cx, y: cy }, near, jacket };
+}
+
+// ---- src/input.js
+// One thumb, or a mouse. Whatever takes the touch away (a second finger, another app, the system) only lifts it: it decides nothing.
+function listen(stage, place, now) {
+  const queue = []; // what happened, in order; the rules take it from here, one change of down or up at a time
+  const state = { down: false, id: null, others: new Set(), queue, x: 206, y: 540, blocked: false };
+  const put = (down, e) => { if (e) [state.x, state.y] = place(e.clientX, e.clientY); state.down = down; queue.push({ t: now(), down, x: state.x, y: state.y }); };
+  const lift = () => { if (state.down) put(false); state.id = null; };
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    state.others.add(e.pointerId); e.preventDefault();
+    if (state.others.size > 1) { lift(); state.blocked = true; return; }
+    if (state.blocked) return;
+    state.id = e.pointerId; try { stage.setPointerCapture(e.pointerId); } catch { /* a touch that is already gone */ }
+    put(true, e);
+  });
+  stage.addEventListener('pointermove', (e) => { if (e.pointerId === state.id && state.down) put(true, e); });
+  const end = (e) => { state.others.delete(e.pointerId); if (e.pointerId === state.id) lift(); if (!state.others.size) state.blocked = false; };
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) stage.addEventListener(name, end);
+  window.addEventListener('blur', lift);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { lift(); state.others.clear(); state.blocked = false; } });
+  for (const name of ['contextmenu', 'selectstart', 'dragstart', 'gesturestart']) document.addEventListener(name, (e) => e.preventDefault());
+  for (const name of ['touchstart', 'touchmove']) stage.addEventListener(name, (e) => e.preventDefault(), { passive: false });
+  state.lift = lift;
+  return state;
+}
+
+// ---- src/hints.js
+// What the drawn finger does. The path is laid over the crossing, a little higher than the thumb, so that the thumb does not hide it.
+const UP = [[0, 26], [0, -70]];
+const round = (d) => [[0, -2], [0, 34], [d * 26, 48], [d * 62, 42], [d * 76, 8], [d * 66, -70], [d * 34, -140]];
+const ease = (t) => t * t * (3 - 2 * t);
+
+function along(path, k) {
+  let long = 0; const parts = path.slice(1).map((p, i) => { const d = Math.hypot(p[0] - path[i][0], p[1] - path[i][1]); long += d; return d; });
+  let to = k * long;
+  for (let i = 0; i < parts.length; i++) { if (to <= parts[i] || i === parts.length - 1) { const u = parts[i] ? Math.min(1, to / parts[i]) : 0; return [path[i][0] + (path[i + 1][0] - path[i][0]) * u, path[i][1] + (path[i + 1][1] - path[i][1]) * u]; } to -= parts[i]; }
+  return path[0];
+}
+
+// h = { kind, side }, t = how long it has been there; null while there is nothing to show
+function fingerAt(h, t, b) {
+  if (h.kind === 'tap') { const k = (t % 1.25) / 1.25, near = Math.max(0, 1 - Math.abs(k - 0.5) / 0.22), down = near > 0.72; return { x: 0, y: 74 - (1 - ease(Math.min(1, near * 1.35))) * 24, down, alpha: 0.95, path: [] }; }
+  if (h.kind === 'touch') { const k = t % 2.9, lift = k < 0.4 ? 1 - ease(k / 0.4) : 0; return { x: 0, y: 74 - lift * 24, down: lift < 0.1, stays: Math.max(0, k - 0.4), alpha: 0.95 * Math.min(1, (2.9 - k) / 0.25), path: [] }; }
+  const up = h.kind === 'press' || h.kind === 'soft', path = up ? UP : b ? (h.kind === 'round' ? UP : [[0, -40], [0, 44]]) : null;
+  const both = !path;
+  const takes = up || b ? 0.75 : 1.5, all = takes + 0.75, k = t % all, go = Math.min(1, Math.max(0, (k - 0.15) / takes)), way = path || round(h.side || (Math.floor(t / all) % 2 ? 1 : -1)), [x, y] = along(way, up || b ? ease(go) : go); // both ways lead round, so both are shown in turn, until he has chosen one
+  const alpha = Math.min(1, k / 0.15, Math.max(0, (all - k) / 0.25));
+  return { x, y, down: true, alpha: alpha * 0.95, path: way, other: both && !h.side ? round(way[5][0] > 0 ? -1 : 1) : null };
+}
+
+// ---- src/paint.js
+// Small tools for painting: colours, limbs, smooth outlines. The lamp is on the right and warm, the windows are cold.
+const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+const NIGHT = [20, 26, 48], WARM = [255, 206, 132], COLD = [104, 142, 214];
+const shade = (c, k) => mix(c, NIGHT, k); // into the dark
+const lit = (c, k) => mix(c, WARM, k); // into the lamplight
+
+function smooth(g, pts, open) { // a soft outline through these points
+  const n = pts.length; g.beginPath();
+  if (open) { g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < n - 1; i++) g.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2); g.lineTo(pts[n - 1][0], pts[n - 1][1]); return; }
+  const at = (i) => pts[(i + n) % n], half = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], first = half(at(-1), at(0)); g.moveTo(first[0], first[1]);
+  for (let i = 0; i < n; i++) { const m = half(at(i), at(i + 1)); g.quadraticCurveTo(at(i)[0], at(i)[1], m[0], m[1]); }
+  g.closePath();
+}
+// across a shape from its dark side (left) to its lamp side (right)
+function across(g, x0, y0, x1, y1, col, deep = 0.72, glow = 0.3) {
+  const r = g.createLinearGradient(x0, y0, x1, y1);
+  r.addColorStop(0, css(mix(shade(col, deep), COLD, 0.13))); r.addColorStop(0.16, css(shade(col, deep))); r.addColorStop(0.55, css(shade(col, deep * 0.45))); r.addColorStop(0.88, css(lit(col, glow * 0.55))); r.addColorStop(1, css(lit(col, glow)));
+  return r;
+}
+function limb(g, a, ra, b, rb, col, deep, glow) { // from joint to joint, thicker at one end
+  const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, nx = -dy / d, ny = dx / d, ang = Math.atan2(dy, dx), s = nx >= 0 ? 1 : -1, r = Math.max(ra, rb), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  g.fillStyle = across(g, mx - nx * s * r, my - ny * s * r, mx + nx * s * r, my + ny * s * r, col, deep, glow);
+  g.beginPath(); g.arc(a.x, a.y, ra, ang + Math.PI / 2, ang - Math.PI / 2); g.arc(b.x, b.y, rb, ang - Math.PI / 2, ang + Math.PI / 2); g.closePath(); g.fill();
+}
+function elbow(a, b, la, lb, bend, fold = 0.74) { // two bones between two points; what does not fit is foreshortened
+  const dx = b.x - a.x, dy = b.y - a.y, far = Math.hypot(dx, dy) || 1, d = Math.min(far, (la + lb) * 0.995), short = Math.min(1, d / ((la + lb) * fold)); la *= short; lb *= short;
+  const k = Math.acos(Math.max(-1, Math.min(1, (la * la + d * d - lb * lb) / (2 * la * d)))), t = Math.atan2(dy, dx) + bend * k;
+  return { x: a.x + Math.cos(t) * la, y: a.y + Math.sin(t) * la };
+}
+function picture(w, h, paint, dense = 2) { // painted once, used again; readable, so that it survives when a phone drops its graphics memory
+  const c = document.createElement('canvas'); c.width = Math.ceil(w * dense); c.height = Math.ceil(h * dense);
+  const g = c.getContext('2d', { willReadFrequently: true }); g.scale(dense, dense); paint(g); return c;
+}
+
+// ---- src/hall.js
+// The fencing hall at night: two tall windows, a post with a lamp on it, a wooden floor. Painted once.
+
+const HALL_TOP = -40, HALL_HIGH = 920, LAMP = { x: 349, y: 168 };
+const FLOOR = 520;
+
+function paintHall() {
+  return picture(412, HALL_HIGH, (g) => {
+    g.translate(0, -HALL_TOP);
+    let r = g.createLinearGradient(0, HALL_TOP, 0, FLOOR);
+    r.addColorStop(0, '#0d1120'); r.addColorStop(0.55, '#171a2a'); r.addColorStop(1, '#1d1a22'); g.fillStyle = r; g.fillRect(0, HALL_TOP, 412, HALL_HIGH);
+    // windows
+    for (const [x, w] of [[22, 92], [210, 96]]) {
+      const y = -20, h = 400; g.save();
+      g.beginPath(); g.moveTo(x, y + h); g.lineTo(x, y + 48); g.quadraticCurveTo(x, y, x + w / 2, y); g.quadraticCurveTo(x + w, y, x + w, y + 48); g.lineTo(x + w, y + h); g.closePath();
+      g.fillStyle = '#0a0d19'; g.lineWidth = 13; g.strokeStyle = '#11131f'; g.stroke(); g.clip();
+      r = g.createLinearGradient(0, y, 0, y + h); r.addColorStop(0, '#142a63'); r.addColorStop(0.5, '#214688'); r.addColorStop(1, '#16264f'); g.fillStyle = r; g.fillRect(x, y, w, h);
+      // roofs and a few lights of the town, far down
+      g.fillStyle = '#0f1b3d'; g.beginPath(); g.moveTo(x, y + h); let px = x; const roofs = x < 100 ? [52, 34, 70, 40, 58, 30] : [30, 62, 44, 84, 38, 56]; for (const k of roofs) { g.lineTo(px, y + h - k * 0.7); g.lineTo(px + 9, y + h - k); g.lineTo(px + 18, y + h - k * 0.7); px += 18; } g.lineTo(x + w, y + h); g.fill();
+      g.fillStyle = 'rgba(255,206,130,.75)'; for (const [a, b] of x < 100 ? [[30, 16], [61, 22]] : [[25, 20], [78, 14]]) g.fillRect(x + a, y + h - b, 2.2, 3.2);
+      if (x > 100) { g.fillStyle = 'rgba(214,226,255,.9)'; g.beginPath(); g.arc(x + 79, 92, 10, 0, 7); g.fill(); g.fillStyle = '#17306b'; g.beginPath(); g.arc(x + 83.5, 89, 9, 0, 7); g.fill(); }
+      g.fillStyle = '#0c1020'; for (const k of [1 / 3, 2 / 3]) g.fillRect(x + w * k - 1.8, y, 3.6, h); for (let j = 70; j < h; j += 66) g.fillRect(x, y + j, w, 3.2);
+      r = g.createLinearGradient(x, y, x + w, y + h); r.addColorStop(0.2, 'rgba(170,200,255,0)'); r.addColorStop(0.45, 'rgba(170,200,255,.10)'); r.addColorStop(0.55, 'rgba(170,200,255,0)'); g.fillStyle = r; g.fillRect(x, y, w, h);
+      g.restore(); g.fillStyle = '#23202a'; g.fillRect(x - 9, y + h, w + 18, 9);
+    }
+    // panelling below the windows
+    r = g.createLinearGradient(0, 392, 0, FLOOR); r.addColorStop(0, '#2a2124'); r.addColorStop(1, '#17131a'); g.fillStyle = r; g.fillRect(0, 392, 412, FLOOR - 392);
+    g.strokeStyle = 'rgba(8,8,14,.6)'; g.lineWidth = 2; for (let x = 8; x < 412; x += 66) g.strokeRect(x, 406, 54, 92);
+    g.strokeStyle = 'rgba(255,200,140,.07)'; g.lineWidth = 1; for (let x = 8; x < 412; x += 66) g.strokeRect(x + 2, 408, 54, 92);
+    // floor boards, running away from him
+    r = g.createLinearGradient(0, FLOOR, 0, 880); r.addColorStop(0, '#33241f'); r.addColorStop(0.35, '#3a2820'); r.addColorStop(1, '#1a1318'); g.fillStyle = r; g.fillRect(0, FLOOR, 412, 400);
+    for (let i = -9; i <= 9; i++) { const x0 = 206 + i * 25, x1 = 206 + i * 96; g.strokeStyle = 'rgba(10,7,10,.55)'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(x0, FLOOR); g.lineTo(x1, 890); g.stroke(); if (i % 2) { g.fillStyle = 'rgba(255,190,120,.035)'; g.beginPath(); g.moveTo(x0, FLOOR); g.lineTo(x0 + 25, FLOOR); g.lineTo(x1 + 96, 890); g.lineTo(x1, 890); g.fill(); } }
+    for (const [x, y, w] of [[60, 560, 30], [300, 590, 34], [150, 640, 40], [356, 700, 60], [24, 720, 60]]) { g.fillStyle = 'rgba(10,7,10,.5)'; g.fillRect(x, y, w, 1.6); }
+    g.fillStyle = '#120f16'; g.fillRect(0, FLOOR - 9, 412, 10);
+    for (const x of [68, 258]) { r = g.createLinearGradient(0, FLOOR, 0, 760); r.addColorStop(0, 'rgba(90,130,220,.16)'); r.addColorStop(1, 'rgba(90,130,220,0)'); g.fillStyle = r; g.beginPath(); g.moveTo(x - 36, FLOOR); g.lineTo(x + 36, FLOOR); g.lineTo(x - 40, 760); g.lineTo(x - 170, 760); g.fill(); }
+    // the post
+    r = g.createLinearGradient(358, 0, 404, 0); r.addColorStop(0, '#8a5a35'); r.addColorStop(0.35, '#5a3a28'); r.addColorStop(1, '#241a1e'); g.fillStyle = r; g.fillRect(366, HALL_TOP, 40, FLOOR + 54);
+    g.strokeStyle = 'rgba(20,10,10,.35)'; g.lineWidth = 1; for (const x of [374, 383, 391]) { g.beginPath(); g.moveTo(x, HALL_TOP); g.bezierCurveTo(x + 3, 120, x - 4, 300, x + 1, FLOOR + 10); g.stroke(); }
+    g.fillStyle = '#1c1418'; g.fillRect(360, FLOOR - 4, 52, 16);
+    // the lamplight on wall and floor
+    const { x, y } = LAMP; g.globalCompositeOperation = 'lighter';
+    for (const [rad, a] of [[60, 0.34], [150, 0.24], [330, 0.17]]) { r = g.createRadialGradient(x, y, 0, x, y, rad); r.addColorStop(0, `rgba(255,170,80,${a})`); r.addColorStop(1, 'rgba(255,150,70,0)'); g.fillStyle = r; g.fillRect(0, HALL_TOP, 412, HALL_HIGH); }
+    g.save(); g.translate(250, 640); g.scale(1, 0.42); r = g.createRadialGradient(0, 0, 0, 0, 0, 230); r.addColorStop(0, 'rgba(255,165,85,.20)'); r.addColorStop(1, 'rgba(255,150,70,0)'); g.fillStyle = r; g.fillRect(-260, -260, 520, 520); g.restore();
+    g.globalCompositeOperation = 'source-over';
+    // paper-like grain, so that the large dark planes are not smooth as plastic
+    let q = 7; const dice = () => (q = (q * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 5200; i++) { g.fillStyle = dice() < 0.5 ? 'rgba(255,220,180,.022)' : 'rgba(0,0,10,.06)'; g.fillRect(dice() * 412, HALL_TOP + dice() * HALL_HIGH, 1 + dice() * 5, 1); }
+  });
+}
+
+function drawLamp(g, on, time) { // iron, glass, and a flame that never stands quite still
+  const { x, y } = LAMP, f = on * (1 + 0.05 * Math.sin(time * 9.1) + 0.04 * Math.sin(time * 5.3));
+  g.strokeStyle = '#0d0b10'; g.lineWidth = 3; g.beginPath(); g.moveTo(370, y - 46); g.lineTo(x, y - 46); g.lineTo(x, y - 30); g.stroke();
+  g.fillStyle = '#15110f'; g.beginPath(); g.moveTo(x - 15, y - 18); g.lineTo(x, y - 33); g.lineTo(x + 15, y - 18); g.fill();
+  if (f > 0.01) { const r = g.createRadialGradient(x, y + 2, 1, x, y + 2, 17); r.addColorStop(0, css([255, 236, 180], f)); r.addColorStop(0.45, css([255, 176, 82], 0.85 * f)); r.addColorStop(1, css([200, 96, 40], 0.25 * f)); g.fillStyle = r; } else g.fillStyle = 'rgba(60,70,96,.35)';
+  g.fillRect(x - 11, y - 18, 22, 36);
+  if (f > 0.01) { g.fillStyle = css(mix([255, 170, 80], [255, 250, 226], Math.min(1, f)), Math.min(1, f * 1.4)); const h = 6 + 13 * f; g.beginPath(); g.moveTo(x, y + 12 - h); g.quadraticCurveTo(x + 7 * Math.min(1, 0.4 + f), y + 9, x, y + 13); g.quadraticCurveTo(x - 7 * Math.min(1, 0.4 + f), y + 9, x, y + 12 - h); g.fill(); }
+  g.fillStyle = '#15110f'; g.fillRect(x - 14, y + 17, 28, 7); g.fillRect(x - 12, y - 19, 2.4, 38); g.fillRect(x + 9.6, y - 19, 2.4, 38); g.fillRect(x - 21, y + 18.5, 8, 3.4);
+}
+
+// ---- src/figure.js
+// The three people, built from jointed parts. The arm follows the blade by calculation; shoulders and face follow the body, which
+// the rules move K.LEAD after the blade.
+
+const SKIN = [226, 172, 136];
+const LOOKS = {
+  agathe: { head: 162, hw: 25, hh: 34, neck: 11, sh: 218, sw: 57, waist: 41, hip: 52, hipY: 440, arm: 13, upper: 78, fore: 80, coat: [226, 208, 172], skirt: [62, 48, 74], skin: [224, 178, 148], hair: [206, 204, 206], skirted: true },
+  bruno: { head: 122, hw: 34, hh: 41, neck: 20, sh: 196, sw: 96, waist: 78, hip: 80, hipY: 446, arm: 22, upper: 96, fore: 92, coat: [186, 122, 66], skirt: [58, 50, 52], skin: [226, 160, 122], hair: [120, 62, 34], aslant: 0.055 },
+  klara: { head: 142, hw: 26, hh: 35, neck: 11, sh: 202, sw: 62, waist: 43, hip: 54, hipY: 438, arm: 14, upper: 84, fore: 84, coat: [172, 70, 62], skirt: [44, 52, 74], skin: [214, 160, 126], hair: [44, 30, 34] },
+};
+LOOKS.dark = LOOKS.agathe;
+const LEATHER = [122, 74, 44];
+
+function joints(o, v, a) { // where the body is; everything else hangs from this
+  const k = 1 + 0.05 * v.lean + 0.1 * v.fall - 0.07 * v.dist, breath = Math.sin(a.time * 1.7) * 1.3;
+  const ox = v.hx * 0.12 - v.side * v.fall * 14, oy = v.lean * 9 + v.fall * 24 - v.dist * 5, up = 1 - 0.035 * v.slump - 0.05 * v.fall;
+  const aslant = (o.aslant || 0) * (1 - v.fall) * (1 - 0.6 * a.enter); // whoever leans on a post stands crooked
+  const T = (x, y) => ({ x: 206 + aslant * Math.max(0, o.hipY - y) + ox * (1 - (y - 100) / 700) + (x - 206) * k, y: 470 + oy + (y - 470) * k * up - breath * Math.max(0, (400 - y) / 300) });
+  const drop = v.slump * 7 + v.lean * 5, nod = a.nod;
+  return {
+    k, T, sword: { x: T(206 - o.sw * 0.84, 0).x + v.lean * 6, y: T(0, o.sh + 17).y + drop + v.lean * 7 }, free: { x: T(206 + o.sw * 0.84, 0).x, y: T(0, o.sh + 15).y + drop - v.lean * 2 },
+    head: { x: T(206 + a.tilt * 60, 0).x + v.lean * 3, y: T(0, o.head).y + v.lean * 10 + v.slump * 7 + v.fall * 26 + nod * 11 }, turn: a.tilt + v.slump * 0.05 - v.fall * 0.1 * v.side,
+  };
+}
+
+function body(g, o, j, who, a) {
+  const { T } = j, p = (x, y) => { const q = T(206 + x, y); return [q.x, q.y]; };
+  // from the hips down it is dark cloth that goes into the dark
+  const h = o.hip, y = o.hipY, foot = y + 226, f = p(0, foot);
+  let r = g.createRadialGradient(0, 0, 4, 0, 0, h * 2.1); r.addColorStop(0, 'rgba(6,5,10,.75)'); r.addColorStop(0.6, 'rgba(6,5,10,.45)'); r.addColorStop(1, 'rgba(6,5,10,0)');
+  g.save(); g.translate(f[0] - 16, f[1] + 2); g.scale(1, 0.2); g.fillStyle = r; g.fillRect(-h * 2.2, -h * 2.2, h * 4.4, h * 4.4); g.restore();
+  const cloth = (x0, x1, deep) => { const q = g.createLinearGradient(p(x0, 0)[0], 0, p(x1, 0)[0], 0); q.addColorStop(0, css(shade(o.skirt, 0.8))); q.addColorStop(0.6, css(shade(o.skirt, deep))); q.addColorStop(1, css(lit(o.skirt, 0.2))); return q; };
+  g.lineJoin = 'round';
+  if (o.skirted) {
+    g.fillStyle = cloth(-h - 26, h + 26, 0.45); g.beginPath(); g.moveTo(...p(-h, y - 24)); g.bezierCurveTo(...p(-h - 8, y + 70), ...p(-h - 26, y + 150), ...p(-h - 30, foot - 8)); g.quadraticCurveTo(...p(0, foot + 16), ...p(h + 30, foot - 8)); g.bezierCurveTo(...p(h + 26, y + 150), ...p(h + 8, y + 70), ...p(h, y - 24)); g.closePath(); g.fill();
+    g.lineWidth = 2; for (const u of [-0.7, -0.35, 0.05, 0.4, 0.72]) { g.strokeStyle = u > 0.3 ? css(lit(o.skirt, 0.3), 0.35) : css(NIGHT, 0.5); g.beginPath(); g.moveTo(...p(u * h * 0.8, y + 30)); g.quadraticCurveTo(...p(u * h * 1.05, y + 130), ...p(u * (h + 26), foot - 2)); g.stroke(); }
+  } else for (const s of [-1, 1]) {
+    g.fillStyle = cloth(s < 0 ? -h : 0, s < 0 ? 0 : h, 0.4); const foot = y + 226 - 11 * Math.max(0, s * Math.sin(a.step)); g.beginPath(); g.moveTo(...p(s * h, y - 24)); g.bezierCurveTo(...p(s * (h + 10), y + 70), ...p(s * (h + 2), y + 120), ...p(s * (h - 6), foot - 60)); g.lineTo(...p(s * (h - 4), foot)); g.lineTo(...p(s * h * 0.36, foot)); g.lineTo(...p(s * h * 0.36, foot - 60)); g.quadraticCurveTo(...p(s * 6, y + 90), ...p(0, y + 40)); g.lineTo(...p(0, y - 24)); g.closePath(); g.fill();
+    g.fillStyle = css(shade(LEATHER, s < 0 ? 0.82 : 0.6)); smooth(g, [p(s * (h - 2), foot - 66), p(s * h * 0.32, foot - 66), p(s * h * 0.34, foot + 4), p(s * h * 0.7, foot + 15), p(s * (h + 8), foot + 6)]); g.fill();
+  }
+  // the jacket
+  const s = o.sw, w = o.waist, sh = o.sh, dl = j.sword.y - T(0, sh + 17).y, dr = j.free.y - T(0, sh + 15).y, wy = sh + (o.hipY - sh) * 0.62;
+  const L = (x, yy, d) => { const q = p(x, yy); return [q[0], q[1] + d]; };
+  const line = [p(-o.neck - 2, sh - 24), L(-s * 0.55, sh - 9, dl * 0.6), L(-s * 0.98, sh + 8, dl), L(-s * 0.98, sh + 44, dl * 0.8), p(-w * 1.04, wy - 30), p(-w, wy), p(-h - 5, o.hipY + 4), p(-h - 2, o.hipY + 18), p(0, o.hipY + 25), p(h + 2, o.hipY + 18), p(h + 5, o.hipY + 4), p(w, wy), p(w * 1.04, wy - 30), L(s * 0.98, sh + 44, dr * 0.8), L(s * 0.98, sh + 8, dr), L(s * 0.55, sh - 9, dr * 0.6), p(o.neck + 2, sh - 24)];
+  const x0 = p(-s, 0)[0], x1 = p(s, 0)[0];
+  r = g.createLinearGradient(x0, 0, x1, 50); r.addColorStop(0, css(mix(shade(o.coat, 0.74), COLD, 0.14))); r.addColorStop(0.2, css(shade(o.coat, 0.66))); r.addColorStop(0.5, css(shade(o.coat, 0.4))); r.addColorStop(0.8, css(shade(o.coat, 0.1))); r.addColorStop(1, css(lit(o.coat, 0.36)));
+  g.fillStyle = r; smooth(g, line); g.fill();
+  g.save(); g.clip();
+  r = g.createLinearGradient(0, sh, 0, o.hipY + 26); r.addColorStop(0.25, css(NIGHT, 0)); r.addColorStop(1, css(NIGHT, 0.42)); g.fillStyle = r; g.fillRect(x0 - 40, sh - 60, x1 - x0 + 80, o.hipY - sh + 130); // the lamp hangs high
+  // seams, quilted downwards; they show how the body turns
+  g.lineWidth = 1.5; const n = who === 'bruno' ? 4 : 3;
+  for (let i = -n; i <= n; i++) { const u = i / n; g.strokeStyle = css(shade(o.coat, 0.82), 0.34); g.beginPath(); g.moveTo(...p(u * s * 0.8, sh - 14)); g.bezierCurveTo(...p(u * s * 0.9, sh + 60), ...p(u * w * 0.92, wy - 40), ...p(u * w * 0.9, wy)); g.lineTo(...p(u * (h + 2), o.hipY + 30)); g.stroke(); g.strokeStyle = css(lit(o.coat, 0.5), 0.12); g.save(); g.translate(1.8, 0); g.stroke(); g.restore(); }
+  // the shadow under the chin and below the arm
+  const c = p(0, sh - 22); r = g.createRadialGradient(c[0] - 5, c[1], 3, c[0] - 5, c[1], 54); r.addColorStop(0, css(shade(o.coat, 0.95), 0.75)); r.addColorStop(1, css(shade(o.coat, 0.95), 0)); g.fillStyle = r; g.fillRect(c[0] - 80, c[1] - 40, 160, 110);
+  // belt
+  g.strokeStyle = css(shade(LEATHER, 0.45)); g.lineWidth = 9 * j.k; g.beginPath(); g.moveTo(...p(-w - 8, wy + 2)); g.quadraticCurveTo(...p(0, wy + 12), ...p(w + 8, wy + 2)); g.stroke();
+  g.strokeStyle = css(lit(LEATHER, 0.35), 0.8); g.lineWidth = 1.4; g.beginPath(); g.moveTo(...p(0, wy + 3)); g.quadraticCurveTo(...p(w * 0.6, wy + 3), ...p(w + 8, wy - 2)); g.stroke();
+  g.restore();
+  // the leather patch on the breast, where a point is meant to land
+  const q = T(206, 262), m = 23 * j.k; g.fillStyle = across(g, q.x - m, q.y, q.x + m, q.y, LEATHER, 0.55, 0.36);
+  smooth(g, [[q.x - m, q.y - m * 0.9], [q.x, q.y - m * 0.72], [q.x + m, q.y - m * 0.9], [q.x + m * 0.98, q.y + m * 0.2], [q.x, q.y + m * 1.25], [q.x - m * 0.98, q.y + m * 0.2]]); g.fill();
+  g.strokeStyle = css(lit(LEATHER, 0.55), 0.55); g.lineWidth = 1.2; g.setLineDash([3, 3]); g.save(); g.translate(q.x, q.y); g.scale(0.8, 0.8); g.translate(-q.x, -q.y); g.stroke(); g.restore(); g.setLineDash([]);
+  // collar
+  g.fillStyle = across(g, p(-o.neck - 6, 0)[0], 0, p(o.neck + 6, 0)[0], 0, o.coat, 0.72, 0.3);
+  g.beginPath(); g.moveTo(...p(-o.neck - 5, sh - 32)); g.quadraticCurveTo(...p(0, sh - 20), ...p(o.neck + 5, sh - 32)); g.lineTo(...p(o.neck + 9, sh - 12)); g.quadraticCurveTo(...p(0, sh + 3), ...p(-o.neck - 9, sh - 12)); g.closePath(); g.fill();
+  g.strokeStyle = css(shade(o.coat, 0.85), 0.5); g.lineWidth = 1.2; g.stroke();
+}
+
+function sleeve(g, o, from, to, bend, glove) {
+  const e = elbow(from, to, o.upper, o.fore, bend, glove ? 0.86 : 0.74), d = Math.hypot(to.x - e.x, to.y - e.y) || 1, w = { x: to.x - ((to.x - e.x) / d) * 13, y: to.y - ((to.y - e.y) / d) * 13 };
+  limb(g, from, o.arm * 1.18, e, o.arm * 0.95, o.coat, 0.72, 0.3); limb(g, e, o.arm * 0.97, w, o.arm * 0.7, o.coat, 0.6, 0.36);
+  g.strokeStyle = css(shade(o.coat, 0.85), 0.35); g.lineWidth = 1.2; // creases in the bend
+  for (const k of [-0.3, 0.1, 0.45]) { g.beginPath(); g.arc(e.x, e.y, o.arm * (0.6 + k * 0.4), 0.4 + k, 1.9 + k); g.stroke(); }
+  if (glove) { const c = Math.min(17, d * 0.3), u = { x: w.x - ((to.x - e.x) / d) * c, y: w.y - ((to.y - e.y) / d) * c }; limb(g, u, o.arm * 0.98, w, o.arm * 0.74, LEATHER, 0.55, 0.36); }
+  return e;
+}
+
+function looseHand(g, x, y, r, skin, ang) { // a loose hand: palm and four fingers together
+  g.save(); g.translate(x, y); g.rotate(ang); g.fillStyle = across(g, -r, 0, r, 0, skin, 0.6, 0.35);
+  smooth(g, [[-r * 0.8, -r], [r * 0.8, -r], [r * 0.95, 0], [r * 0.7, r * 1.5], [0, r * 1.8], [-r * 0.75, r * 1.3], [-r, 0]]); g.fill();
+  g.strokeStyle = css(shade(skin, 0.75), 0.5); g.lineWidth = 1; for (const k of [-0.35, 0, 0.35]) { g.beginPath(); g.moveTo(r * k, r * 0.45); g.lineTo(r * k * 0.9, r * 1.5); g.stroke(); }
+  g.restore();
+}
+
+function face(g, o, j, a, who, v) {
+  const { hw: w, hh: h } = o, k = j.k, skin = o.skin, dark = shade(skin, 0.62), deep = shade(skin, 0.8);
+  // neck
+  const n = j.T(206, o.sh - 18); limb(g, { x: n.x, y: n.y }, o.neck * k, { x: j.head.x, y: j.head.y + h * 0.55 * k }, o.neck * 0.95 * k, shade(skin, 0.42), 0.6, 0.12);
+  g.save(); g.translate(j.head.x, j.head.y); g.rotate(j.turn); g.scale(k, k * (1 - 0.06 * v.fall - 0.05 * a.nod));
+  const down = a.nod * 5 + v.fall * 6 + v.lean * 2, hair = o.hair;
+  // hair behind the head
+  g.fillStyle = across(g, -w * 1.2, 0, w * 1.2, 0, hair, 0.68, 0.3);
+  if (who === 'agathe') { g.beginPath(); g.arc(3, -h * 1.13, w * 0.46, 0, 7); g.fill(); smooth(g, [[-w * 1.08, -h * 0.1], [-w * 1.05, -h * 0.8], [0, -h * 1.18], [w * 1.05, -h * 0.8], [w * 1.08, -h * 0.1], [w * 0.8, h * 0.2], [-w * 0.8, h * 0.2]]); g.fill(); }
+  if (who === 'klara') { smooth(g, [[-w * 1.16, 0], [-w * 1.12, -h * 0.82], [0, -h * 1.22], [w * 1.12, -h * 0.82], [w * 1.16, 0], [w * 1.0, h * 0.62], [-w * 1.0, h * 0.62]]); g.fill();
+    const sway = Math.sin(a.time * 1.3) * 1.5 - v.fall * 9; g.lineCap = 'round'; for (let i = 0; i < 6; i++) { g.beginPath(); g.ellipse(-w * 1.02 - i * 1.4 + sway * i * 0.2, h * 0.5 + i * 11, 8.4 - i * 0.7, 8, 0.4 * (i % 2 ? 1 : -1), 0, 7); g.fill(); } }
+  if (who === 'bruno') { smooth(g, [[-w * 1.04, 0], [-w * 1.0, -h * 0.85], [0, -h * 1.1], [w * 1.0, -h * 0.85], [w * 1.04, 0], [w * 0.9, h * 0.3], [-w * 0.9, h * 0.3]]); g.fill(); }
+  // ears, then the face
+  g.fillStyle = css(dark); g.beginPath(); g.ellipse(-w * 0.99, h * 0.04, 4.6, 8.5, 0.1, 0, 7); g.fill(); g.fillStyle = css(lit(skin, 0.24)); g.beginPath(); g.ellipse(w * 0.99, h * 0.04, 4.6, 8.5, -0.1, 0, 7); g.fill();
+  const jaw = who === 'bruno' ? 0.84 : who === 'agathe' ? 0.66 : 0.62, shape = [[-w * 0.94, -h * 0.62], [-w * 0.42, -h * 1.0], [w * 0.42, -h * 1.0], [w * 0.94, -h * 0.62], [w * 1.0, 0], [w * 0.9, h * 0.46], [w * jaw * 0.62, h * 0.94], [0, h * 1.06], [-w * jaw * 0.62, h * 0.94], [-w * 0.9, h * 0.46], [-w * 1.0, 0]];
+  g.fillStyle = across(g, -w, 0, w, 5, skin, 0.66, 0.34); smooth(g, shape); g.fill(); g.save(); g.clip();
+  // the side away from the lamp
+  g.fillStyle = css(shade(skin, 0.72), 0.55); smooth(g, [[-w * 1.3, -h * 1.1], [-w * 0.25, -h * 1.1], [-w * 0.3, -h * 0.35], [-w * 0.06, -h * 0.02 + down], [-w * 0.2, h * 0.3 + down], [-w * 0.42, h * 0.55], [-w * 0.12, h * 1.2], [-w * 1.3, h * 1.2]]); g.fill();
+  g.restore();
+  const ex = w * 0.43, ey = -h * 0.1 + down, open = Math.max(0, a.lid), er = w * 0.2;
+  // sockets
+  for (const s of [-1, 1]) { g.fillStyle = css(s < 0 ? deep : dark, 0.42); g.beginPath(); g.ellipse(s * ex, ey - 1, er * 1.5, er * 1.05, 0, 0, 7); g.fill(); }
+  for (const s of [-1, 1]) {
+    const x = s * ex, oh = er * 0.68 * Math.min(1.25, open);
+    if (oh > 0.7) { g.fillStyle = s < 0 ? '#9ba2b2' : '#f3e6d0'; g.beginPath(); g.ellipse(x, ey, er, oh, 0, 0, 7); g.fill(); g.save(); g.clip(); g.fillStyle = who === 'klara' ? '#2c1c14' : who === 'bruno' ? '#33261c' : '#33424e'; g.beginPath(); g.arc(x + a.gaze[0] * 3, ey + a.gaze[1] * 2.4 + 0.3, er * 0.56, 0, 7); g.fill(); g.fillStyle = 'rgba(255,236,200,.95)'; g.beginPath(); g.arc(x + a.gaze[0] * 3 + 1.6, ey + a.gaze[1] * 2.4 - 1.5, 1.15, 0, 7); g.fill(); g.restore(); }
+    g.strokeStyle = css(shade(skin, 0.95), 0.95); g.lineWidth = 1.9; g.lineCap = 'round'; g.beginPath(); g.moveTo(x - er * 1.1, ey + 0.6); g.quadraticCurveTo(x, ey - oh * 1.55 + (oh <= 0.7 ? 2.2 : 0), x + er * 1.1, ey + 0.4); g.stroke(); // upper lid
+    g.strokeStyle = css(shade(skin, 0.7), 0.5); g.lineWidth = 1; g.beginPath(); g.moveTo(x - er, ey + er * 0.75); g.quadraticCurveTo(x, ey + er * 1.12, x + er, ey + er * 0.7); g.stroke();
+    // brow
+    const by = ey - er * 1.55 - a.brow * 4.5, tip = a.knit * 3.4; g.strokeStyle = css(s < 0 ? shade(hair, 0.5) : shade(hair, 0.12)); g.lineWidth = who === 'bruno' ? 5 : who === 'agathe' ? 2.8 : 2.9;
+    g.beginPath(); g.moveTo(s * (ex - er * 1.05), by + tip + 1); g.quadraticCurveTo(s * ex, by - 2.6, s * (ex + er * 1.25), by + 1.6); g.stroke();
+  }
+  // nose, lit on one side
+  const ny = h * 0.27 + down, nw = who === 'bruno' ? 7.4 : 5; g.fillStyle = css(lit(skin, 0.4), 0.75); g.beginPath(); g.moveTo(0.5, ey); g.quadraticCurveTo(nw * 0.9, ny - 7, nw, ny); g.quadraticCurveTo(nw * 0.4, ny + 3.4, 0, ny + 2.4); g.closePath(); g.fill();
+  g.fillStyle = css(deep, 0.7); g.beginPath(); g.moveTo(-0.5, ey + 4); g.quadraticCurveTo(-nw * 1.2, ny - 4, -nw * 1.15, ny + 1); g.quadraticCurveTo(-nw * 0.4, ny + 4.4, nw * 0.75, ny + 3); g.quadraticCurveTo(-nw * 0.3, ny + 1.4, -0.5, ey + 4); g.fill();
+  const my = h * 0.56 + down * 0.7, mw = w * (0.34 + 0.09 * Math.max(0, a.smile)), up = a.smile * 4.2;
+  if (who === 'bruno') { // beard first, the mouth in it
+    g.fillStyle = across(g, -w, 0, w, 0, hair, 0.62, 0.34); smooth(g, [[-w * 0.99, -h * 0.02], [-w * 0.72, h * 0.3], [-w * 0.34, h * 0.36 + down * 0.6], [0, h * 0.37 + down * 0.6], [w * 0.34, h * 0.36 + down * 0.6], [w * 0.72, h * 0.3], [w * 0.99, -h * 0.02], [w * 0.98, h * 0.62], [w * 0.55, h * 1.2], [0, h * 1.36], [-w * 0.55, h * 1.2], [-w * 0.98, h * 0.62]]); g.fill();
+    g.strokeStyle = css(shade(hair, 0.7), 0.4); g.lineWidth = 1.3; for (let i = -3; i <= 3; i++) { g.beginPath(); g.moveTo(i * w * 0.22, h * 0.8); g.quadraticCurveTo(i * w * 0.2, h * 1.0, i * w * 0.13, h * 1.18); g.stroke(); }
+  }
+  if (a.open > 0.06 && a.smile > 0.42) { // a laugh
+    const l = mw * 1.08, o1 = 4 + a.open * 13; g.fillStyle = '#4a1a1c'; g.beginPath(); g.moveTo(-l, my - 3); g.quadraticCurveTo(0, my + 1.5, l, my - 3); g.quadraticCurveTo(l * 0.6, my + o1, 0, my + o1); g.quadraticCurveTo(-l * 0.6, my + o1, -l, my - 3); g.fill();
+    g.fillStyle = '#f0e3cc'; g.beginPath(); g.moveTo(-l * 0.84, my - 1.4); g.quadraticCurveTo(0, my + 2, l * 0.84, my - 1.4); g.quadraticCurveTo(0, my + 7, -l * 0.84, my - 1.4); g.fill();
+  } else if (a.open > 0.06) { g.fillStyle = '#3a1518'; g.beginPath(); g.ellipse(0, my + a.open * 2, mw * (0.5 + 0.2 * (1 - a.open)), 1.4 + a.open * 7.5, 0, 0, 7); g.fill(); }
+  else { g.strokeStyle = who === 'bruno' ? '#4a1f1a' : css(shade(mix(skin, [150, 50, 50], 0.45), 0.45)); g.lineWidth = 2.3; g.beginPath(); g.moveTo(-mw, my - up); g.quadraticCurveTo(0, my + up * 0.9 + 0.6, mw, my - up); g.stroke(); g.strokeStyle = css(lit(skin, 0.4), 0.4); g.lineWidth = 1.6; g.beginPath(); g.moveTo(-mw * 0.3, my + 4.6); g.lineTo(mw * 0.5, my + 4.4); g.stroke(); }
+  if (who === 'agathe') { g.strokeStyle = css(deep, 0.4); g.lineWidth = 1.1; for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * w * 0.3, h * 0.3 + down); g.quadraticCurveTo(s * w * 0.55, h * 0.42 + down, s * w * (0.5 + 0.04 * a.smile), h * 0.66); g.stroke(); for (const d of [-2, 1.6]) { g.beginPath(); g.moveTo(s * (ex + er * 1.35), ey + d); g.lineTo(s * (ex + er * 1.95), ey + d * 2.4); g.stroke(); } } for (const y of [-0.52, -0.62]) { g.beginPath(); g.moveTo(-w * 0.38, h * y + down * 0.5); g.quadraticCurveTo(0, h * (y - 0.03) + down * 0.5, w * 0.42, h * y + down * 0.5); g.stroke(); } }
+  // hair over the forehead
+  g.fillStyle = across(g, -w * 1.1, 0, w * 1.1, 0, hair, 0.62, 0.36);
+  if (who === 'agathe') { smooth(g, [[-w * 1.06, h * 0.02], [-w * 1.08, -h * 0.7], [-w * 0.3, -h * 1.16], [w * 0.3, -h * 1.16], [w * 1.08, -h * 0.7], [w * 1.06, h * 0.02], [w * 0.9, -h * 0.4], [w * 0.36, -h * 0.76], [0, -h * 0.84], [-w * 0.36, -h * 0.76], [-w * 0.9, -h * 0.4]]); g.fill(); g.strokeStyle = css(shade(hair, 0.6), 0.45); g.lineWidth = 1; for (const s of [-1, 1]) for (const q of [0.35, 0.62, 0.86]) { g.beginPath(); g.moveTo(s * w * q * 0.5, -h * 0.86); g.quadraticCurveTo(s * w * q, -h * 0.9, s * w * (q + 0.14), -h * 0.45); g.stroke(); } }
+  if (who === 'klara') { smooth(g, [[-w * 1.14, h * 0.2], [-w * 1.12, -h * 0.75], [-w * 0.2, -h * 1.2], [w * 0.55, -h * 1.16], [w * 1.12, -h * 0.7], [w * 1.12, h * 0.16], [w * 0.92, -h * 0.35], [w * 0.5, -h * 0.68], [-w * 0.2, -h * 0.5], [-w * 0.86, -h * 0.28]]); g.fill(); g.strokeStyle = css(lit(hair, 0.5), 0.35); g.lineWidth = 1.3; for (const q of [0.2, 0.5, 0.8]) { g.beginPath(); g.moveTo(w * q * 0.7, -h * 1.05); g.quadraticCurveTo(w * (q + 0.2), -h * 0.9, w * (q + 0.28), -h * 0.5); g.stroke(); } }
+  if (who === 'bruno') { smooth(g, [[-w * 1.03, -h * 0.05], [-w * 1.02, -h * 0.72], [-w * 0.4, -h * 1.12], [w * 0.4, -h * 1.12], [w * 1.02, -h * 0.72], [w * 1.03, -h * 0.05], [w * 0.92, -h * 0.5], [w * 0.55, -h * 0.82], [0, -h * 0.74], [-w * 0.55, -h * 0.82], [-w * 0.92, -h * 0.5]]); g.fill(); }
+  // the cold rim from the window
+  g.strokeStyle = css(COLD, 0.5); g.lineWidth = 1.5; g.beginPath(); g.moveTo(-w * 1.02, -h * 0.55); g.quadraticCurveTo(-w * 1.1, 0, -w * 0.9, h * 0.5); g.stroke();
+  g.restore();
+}
+
+function person(g, who, v, p, a) {
+  const o = LOOKS[who]; if (who === 'dark') who = 'agathe';
+  const j = joints(o, v, a), f = j.free;
+  // the other arm shows who it is: behind her back, against the post, hanging as if it were too heavy
+  let to, bend = -1, front = false;
+  if (who === 'agathe') { const rest = j.T(206 + 14, o.sh + 146), at = { x: LAMP.x - 21, y: LAMP.y + 24 }, q = a.reach; to = { x: rest.x + (at.x - rest.x) * q, y: rest.y + (at.y - rest.y) * q }; front = q > 0.05; }
+  else if (who === 'bruno') { const loose = j.T(206 + o.sw + 22, o.sh + 150), q = Math.max(v.fall, a.enter * 0.8); to = { x: 369 + (loose.x - 369) * q, y: 268 + v.lean * 5 + (loose.y - 268) * q }; bend = 1; }
+  else { const hang = j.T(206 + o.sw + 17, o.sh + 158), mouth = { x: j.head.x + 7, y: j.head.y + 25 }, q = a.yawn; to = { x: hang.x + (mouth.x - hang.x) * q, y: hang.y + (mouth.y - hang.y) * q + v.slump * 5 }; front = q > 0.1; }
+  const freeArm = () => { sleeve(g, o, f, to, bend, false); looseHand(g, to.x, to.y, who === 'bruno' ? 12 : 8.5, o.skin, who === 'bruno' ? -1.2 : who === 'agathe' ? 2.6 : a.yawn > 0.1 ? 2.2 : 0.1); };
+  if (!front) freeArm();
+  body(g, o, j, who, a); face(g, o, j, a, who, v); if (front) freeArm();
+  // the sword arm: it goes where the blade makes it go
+  const b = p.other, grip = b.hand, ux = Math.cos(b.angle), uy = Math.sin(b.angle), wrist = { x: grip.x - ux * 2, y: grip.y - uy * 4 };
+  sleeve(g, o, j.sword, wrist, 1, true);
+  return () => { // hilt and fist, drawn over the root of the blade
+    const r = who === 'bruno' ? 14.5 : 11.5; g.save(); g.translate(grip.x, grip.y); g.rotate(b.angle - Math.PI / 2);
+    g.fillStyle = '#3b3340'; g.fillRect(-3.4, -r - 13, 6.8, 20); g.fillStyle = across(g, -8, 0, 8, 0, [150, 148, 156], 0.6, 0.4); g.beginPath(); g.arc(0, -r - 14, 6.5, 0, 7); g.fill();
+    g.rotate(-(b.angle - Math.PI / 2)); g.fillStyle = across(g, -r, 0, r, 0, LEATHER, 0.55, 0.4); smooth(g, [[-r, -r * 0.8], [0, -r * 1.05], [r, -r * 0.75], [r * 1.1, r * 0.4], [r * 0.4, r * 0.95], [-r * 0.6, r * 0.95], [-r * 1.1, r * 0.3]]); g.fill();
+    g.strokeStyle = css(shade(LEATHER, 0.85), 0.7); g.lineWidth = 1.4; for (const q of [-0.42, 0.02, 0.46]) { g.beginPath(); g.moveTo(r * q, -r * 0.6); g.quadraticCurveTo(r * (q + 0.12), 0, r * (q - 0.02), r * 0.8); g.stroke(); }
+    g.rotate(b.angle - Math.PI / 2); g.lineCap = 'round'; g.strokeStyle = '#4a4754'; g.lineWidth = 6; g.beginPath(); g.moveTo(-27, r + 2); g.quadraticCurveTo(0, r + 5, 27, r + 2); g.stroke(); g.strokeStyle = 'rgba(255,214,150,.8)'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(3, r + 1.4); g.quadraticCurveTo(14, r + 1.6, 27, r + 0.4); g.stroke();
+    g.restore();
+  };
+}
+
+// ---- src/steel.js
+// The two blades. A line of light runs along each as it turns and bends: it is the first thing that shows a change.
+
+const HILT_LIGHT = [238, 226, 206];
+
+// wide: at the hand and at the point; s runs from 0 at the hand to 1 at the point
+function steel(g, b, w0, w1, { F, dark, warm, button, near = 0, focus, spread = 0.13 }) {
+  const n = b.at.length, side = [], half = [];
+  for (let i = 0; i < n; i++) {
+    const q = b.at[Math.max(0, i - 1)], r = b.at[Math.min(n - 1, i + 1)], d = Math.hypot(r.x - q.x, r.y - q.y) || 1;
+    side.push([-(r.y - q.y) / d, (r.x - q.x) / d]); half.push((w0 + (w1 - w0) * b.at[i].s) / 2);
+  }
+  const flip = side[0][0] >= 0 ? 1 : -1, edge = (i, k) => [b.at[i].x + side[i][0] * half[i] * k * flip, b.at[i].y + side[i][1] * half[i] * k * flip];
+  const face = (from, to, fill) => { g.beginPath(); g.moveTo(...edge(0, from)); for (let i = 1; i < n; i++) g.lineTo(...edge(i, from)); for (let i = n - 1; i >= 0; i--) g.lineTo(...edge(i, to)); g.closePath(); g.fillStyle = fill; g.fill(); };
+  const day = 1 - dark, a = b.at[0], z = b.at[n - 1];
+  if (day > 0.01) {
+    g.globalAlpha = day;
+    let r = g.createLinearGradient(a.x, a.y, z.x, z.y); r.addColorStop(0, '#39415a'); r.addColorStop(0.5, '#53607f'); r.addColorStop(1, '#6b7a9d'); face(-1, 0.05, r); // the face to the window
+    r = g.createLinearGradient(a.x, a.y, z.x, z.y); r.addColorStop(0, '#7e7a7c'); r.addColorStop(0.5, '#a39b94'); r.addColorStop(1, '#b9ad9d'); face(0, 1, r); // the face to the lamp
+    g.strokeStyle = 'rgba(16,18,32,.75)'; g.lineWidth = 1; g.beginPath(); g.moveTo(...edge(0, -1)); for (let i = 1; i < n; i++) g.lineTo(...edge(i, -1)); g.stroke();
+    g.globalAlpha = 1;
+  }
+  // the light on it: brightest where the bowed steel faces the lamp, short and sharp under pressure
+  const wide = spread * (1 - 0.35 * Math.min(1, F * 0.7)), line = (k, width, peak, base) => {
+    const q = g.createLinearGradient(a.x, a.y, z.x, z.y);
+    for (let i = 0; i <= 12; i++) { const s = i / 12, d = (s - focus) / wide, glow = Math.exp(-d * d); q.addColorStop(s, css(mix(warm, [255, 252, 244], glow * 0.8), Math.min(1, base + glow * peak))); }
+    g.fillStyle = q; g.beginPath(); g.moveTo(...edge(0, k - width)); for (let i = 1; i < n; i++) g.lineTo(...edge(i, k - width)); for (let i = n - 1; i >= 0; i--) g.lineTo(...edge(i, k + width)); g.closePath(); g.fill();
+  };
+  if (day > 0.01) line(0.42, 0.5, 0.5 * day, 0); line(dark > 0.5 ? 0.85 : 0.4, dark > 0.5 ? 0.27 : 0.2, 0.95, 0.12 + dark * (0.34 + 0.4 * Math.min(1.25, F))); if (dark > 0.5) line(-0.85, 0.19, 0.6, 0.2 + 0.32 * Math.min(1.25, F));
+  // the leather button on the point
+  if (day > 0.01 || button) { g.globalAlpha = Math.max(0.3, day, near); g.fillStyle = across(g, z.x - button, z.y - button, z.x + button, z.y + button, [150, 92, 54], 0.6, 0.45); g.beginPath(); g.arc(z.x, z.y, button, 0, 7); g.fill(); g.strokeStyle = 'rgba(40,20,14,.7)'; g.lineWidth = Math.max(1, button * 0.14); g.beginPath(); for (const d of [-1, 1]) { g.moveTo(z.x - button * 0.62, z.y - d * button * 0.62); g.quadraticCurveTo(z.x + d * button * 0.12, z.y, z.x + button * 0.62, z.y + d * button * 0.62); } g.stroke(); g.globalAlpha = 1; }
+}
+
+function crossing(g, x, y, force, alpha) { // where steel presses on steel it shines
+  const r = 15 + force * 26, q = g.createRadialGradient(x, y, 0, x, y, r); q.addColorStop(0, css([255, 244, 214], alpha)); q.addColorStop(0.18, css([255, 222, 160], alpha * 0.6)); q.addColorStop(1, css([255, 190, 110], 0));
+  g.globalCompositeOperation = 'lighter'; g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2); g.globalCompositeOperation = 'source-over';
+}
+
+// All one sees of him: glove and forearm, from below.
+function ownHand(g, b, sd) {
+  const { x, y } = b.hand, turn = b.angle + Math.PI / 2, coat = [112, 124, 150], glove = [150, 96, 56];
+  const elbowAt = { x: x + sd * 64 + 14, y: y + 190 }, wrist = { x: x + sd * 10, y: y + 48 };
+  limb(g, elbowAt, 44, wrist, 25, coat, 0.66, 0.26); limb(g, { x: wrist.x + sd * 12, y: wrist.y + 40 }, 36, { x: wrist.x, y: wrist.y + 2 }, 26, glove, 0.6, 0.3);
+  g.save(); g.translate(x, y); g.rotate(turn);
+  g.fillStyle = '#2c2630'; g.fillRect(-5.5, 6, 11, 74); g.fillStyle = across(g, -12, 0, 12, 0, [150, 148, 156], 0.6, 0.35); g.beginPath(); g.arc(0, 86, 11, 0, 7); g.fill();
+  // the fist: the back of the hand, four fingers wrapped round, the thumb along the grip
+  g.fillStyle = across(g, -34, 10, 34, 24, glove, 0.6, 0.34); smooth(g, [[-27, 14], [-6, 6], [20, 8], [32, 22], [33, 50], [20, 68], [-10, 70], [-29, 56], [-33, 32]]); g.fill();
+  for (let i = 0; i < 4; i++) { const yy = 17 + i * 13.4; g.fillStyle = across(g, -34, yy, 6, yy + 4, glove, 0.52, 0.42); g.beginPath(); g.ellipse(-13 + i * 0.8, yy, 20 - i, 7.4, 0.1, 0, 7); g.fill(); g.strokeStyle = css(shade(glove, 0.88), 0.7); g.lineWidth = 1.5; g.beginPath(); g.ellipse(-13 + i * 0.8, yy, 20 - i, 7.4, 0.1, 0.5, 2.8); g.stroke(); }
+  g.fillStyle = across(g, 0, 0, 18, 4, glove, 0.42, 0.46); smooth(g, [[2, 44], [4, 18], [9, 4], [17, 6], [20, 24], [16, 46]]); g.fill(); g.strokeStyle = css(shade(glove, 0.85), 0.5); g.lineWidth = 1.3; g.stroke();
+  // the guard
+  g.lineCap = 'round'; g.strokeStyle = '#3f3d4b'; g.lineWidth = 11; g.beginPath(); g.moveTo(-54, 5); g.quadraticCurveTo(0, -4, 54, 5); g.stroke(); g.strokeStyle = css(mix([120, 120, 132], HILT_LIGHT, 0.2)); g.lineWidth = 5; g.beginPath(); g.moveTo(-53, 3); g.quadraticCurveTo(0, -6, 53, 3); g.stroke(); g.strokeStyle = css(lit([220, 200, 170], 0.5), 0.95); g.lineWidth = 1.8; g.beginPath(); g.moveTo(6, -2.6); g.quadraticCurveTo(30, -1.4, 53, 2); g.stroke();
+  g.restore();
+}
+
+// ---- src/view.js
+// The picture: what stands still is one finished canvas, everything that moves is drawn over it.
+
+function makeView() {
+  const hall = paintHall();
+  return {
+    draw(g, v, a, ui) {
+      g.save(); const p = pose(v, Math.max(Math.min(1, a.gone * 3), a.over), joints(LOOKS[a.who], v, a).T(MID, 264)), dark = a.dark, day = 1 - dark; g.translate(0, 9 * Math.sin(Math.PI * Math.sqrt(a.dip))); // being touched: he nods
+      if (day > 0.01) {
+        g.drawImage(hall, 0, HALL_TOP, 412, HALL_HIGH); drawLamp(g, a.lamp, a.time);
+        let hilt = null;
+        if (a.gone < 1) {
+          const by = a.gone * a.gone * 0.3; g.save(); g.translate(MID, 420); g.scale(1 - by, 1 - by); g.translate(-MID + a.gone * a.way * 330, -420 - a.gone * 14 - Math.abs(Math.sin(a.step)) * 4 * Math.min(1, a.gone * 6) - a.jolt * a.jolt * 3);
+          hilt = person(g, a.who, v, p, a); steel(g, p.other, 6 + 4 * v.salute, 13.5 - 8 * v.salute + 22 * v.hit, { F: v.F, dark: 0, warm: [255, 214, 158], button: 9.5 - 4 * v.salute + 17 * v.hit, focus: 0.36 + 0.3 * Math.min(1, v.F * 0.6) + v.fall * 0.3 + v.salute * 0.5 + v.shiver * 0.16 }); hilt(); g.restore();
+        }
+        if (dark > 0 || a.lamp < 1) { g.fillStyle = `rgba(5,6,13,${Math.max(dark, (1 - a.lamp) * 0.86)})`; g.fillRect(0, HALL_TOP, 412, HALL_HIGH); }
+      } else { g.fillStyle = '#05060d'; g.fillRect(0, HALL_TOP, 412, HALL_HIGH); }
+      if (dark > 0 && a.gone < 1) steel(g, p.other, 6, 13.5 + 22 * v.hit, { F: v.F, dark, warm: [150, 176, 232], button: 9.5 + 17 * v.hit, near: v.hit, focus: 0.36 + 0.3 * Math.min(1, v.F * 0.6) + v.shiver * 0.16, spread: 0.2 });
+      steel(g, p.mine, 15, 6, { F: v.F, dark, warm: [255, 214, 158], button: 6, focus: 0.34 + 0.24 * Math.min(1, v.F * 0.6) - v.my * 0.0008, spread: dark ? 0.2 : 0.13 });
+      if (day > 0.01) { g.globalAlpha = day; ownHand(g, p.mine, v.side); g.globalAlpha = 1; }
+      const asks = ui.asks ? 0.55 + 0.35 * Math.sin(a.time * 2.6) : 0, press = v.touch * Math.min(1, 0.22 - 0.14 * dark + v.F * (0.5 + 0.7 * dark));
+      if (asks + press > 0.01) crossing(g, p.cross.x, p.cross.y, Math.max(asks * 0.8, v.F * (0.7 + 0.5 * dark)), Math.max(asks, press));
+      if (a.jolt > 0) crossing(g, p.mine.tip.x, p.mine.tip.y, 0.1 + 0.5 * dark, a.jolt * (0.35 + 0.65 * dark)); // the point has landed
+      g.restore(); finger(g, ui);
+      if (ui.title > 0) { g.globalAlpha = ui.title * 0.85; g.fillStyle = '#e9dcc0'; g.font = '25px Georgia, "Noto Serif", serif'; g.textAlign = 'center'; g.fillText('Fühlen', MID, 40); g.globalAlpha = 1; }
+      if (ui.line && ui.line.alpha > 0) spoken(g, ui);
+    },
+  };
+}
+
+// A spoken line, in the middle, clear of the pause mark: ui.clear is where that begins. Fonts differ from phone to phone, so it is
+// measured: what is too long for one row stands in two, broken after a sentence or else in the middle.
+function spoken(g, ui) {
+  const words = ui.line.text.split(' '), room = 2 * (ui.clear - 10 - MID), wide = (s) => g.measureText(s).width;
+  let size = 21, rows = [ui.line.text]; const font = () => { g.font = `italic ${size}px Georgia, "Noto Serif", serif`; };
+  g.globalAlpha = ui.line.alpha; g.textAlign = 'center'; g.fillStyle = '#f3e6cc'; g.shadowColor = 'rgba(4,5,12,.9)'; g.shadowBlur = 8; font();
+  if (wide(rows[0]) > room) {
+    const cuts = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')]), long = (r) => Math.max(...r.map(wide));
+    rows = cuts.find((r) => r[0].endsWith('.') && long(r) <= room) || cuts.reduce((p, q) => (long(q) < long(p) ? q : p)); while (long(rows) > room && size > 14) { size--; font(); }
+  }
+  ui.said = { left: MID, right: MID, rows: rows.length };
+  rows.forEach((s, i) => { const m = g.measureText(s); g.fillText(s, MID, 40 + i * 25); ui.said.left = Math.min(ui.said.left, MID - m.actualBoundingBoxLeft); ui.said.right = Math.max(ui.said.right, MID + m.actualBoundingBoxRight); });
+  g.shadowBlur = 0; g.globalAlpha = 1;
+}
+
+// The hint: a fingertip that does what is meant, over the crossing, where the thumb does not hide it.
+function finger(g, ui) {
+  const h = ui.finger; if (!h || h.alpha <= 0.01) return;
+  const x = MID + h.x, y = CROSS + h.y;
+  g.save(); g.lineCap = 'round'; g.lineJoin = 'round';
+  if (h.path.length > 1) {
+    g.globalAlpha = h.alpha * 0.8; g.strokeStyle = '#ffe9c0'; g.lineWidth = 3.4; g.setLineDash([1, 9]); g.beginPath();
+    for (const way of [h.path, h.other]) if (way) way.forEach(([px, py], i) => (i ? g.lineTo(MID + px, CROSS + py) : g.moveTo(MID + px, CROSS + py))); g.stroke(); g.setLineDash([]);
+  }
+  g.globalAlpha = h.alpha; g.translate(x, y); g.rotate(-0.12);
+  // a hand with its first finger stretched out
+  g.fillStyle = 'rgba(250,232,204,.88)'; g.strokeStyle = 'rgba(44,26,22,.85)'; g.lineWidth = 1.8;
+  g.beginPath(); g.moveTo(-9, 34); g.lineTo(-9, 0); g.arc(0, 0, 9, Math.PI, 0); g.lineTo(9, 27); g.bezierCurveTo(13, 22, 21, 23, 22, 31); g.bezierCurveTo(27, 27, 34, 30, 34, 37); g.bezierCurveTo(39, 35, 45, 39, 44, 46); g.lineTo(43, 68); g.bezierCurveTo(42, 82, 30, 90, 16, 90); g.bezierCurveTo(0, 90, -7, 82, -14, 70); g.lineTo(-25, 50); g.bezierCurveTo(-28, 42, -20, 38, -14, 44); g.closePath(); g.fill(); g.stroke();
+  g.lineWidth = 1.4; for (const [x0, y0, y1] of [[9.5, 28, 45], [22, 32, 47], [34, 38, 50]]) { g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0, y1); g.stroke(); }
+  if (h.down) { g.beginPath(); g.strokeStyle = 'rgba(255,244,220,.95)'; g.arc(0, 0, 17, Math.PI * 1.08, Math.PI * 1.92); g.lineWidth = 2.2; g.stroke(); }
+  if (h.stays) for (const n of [0, 0.5]) { const q = ((h.stays * 0.8 + n) % 1); g.globalAlpha = h.alpha * (1 - q) * 0.8; g.beginPath(); g.arc(0, 0, 20 + q * 26, 0, 7); g.lineWidth = 2; g.stroke(); } // it stays there
+  g.restore();
+}
+
+// ---- src/acting.js
+// What the people do besides fencing: faces, nods, coming and going, the lamp. Only the picture asks for it; the rules do not.
+
+const glide = (t) => { const k = Math.min(1, Math.max(0, t)); return k * k * (3 - 2 * k); };
+function makeActing() {
+  const a = { who: 'agathe', time: 0, nod: 0, tilt: 0, lid: 1, gaze: [0, 0.3], brow: 0, knit: 0, smile: 0.1, open: 0, reach: 0, yawn: 0, enter: 0, gone: 0, way: 1, lamp: 1, dark: 0, dip: 0, jolt: 0, step: 0, over: 0 };
+  let blinkAt = 2, happy = 0, noticed = -9, fooled = -9, line = null;
+  return {
+    a,
+    get line() { if (!line) return null; const t = a.time - line.at; return t < 0 ? null : { text: line.text, alpha: Math.min(1, t / 0.18, Math.max(0, (line.until - a.time) / 0.25)) }; },
+    reset() { line = null; happy = 0; noticed = fooled = -9; a.over = 0; a.gone = 0; a.lamp = 1; a.dip = 0; a.jolt = 0; a.yawn = 0; a.reach = 0; },
+    told(e, s) {
+      if (e.type === 'tap' && e.by === 'me') { happy = 1; a.jolt = 1; }
+      if (e.type === 'tap' && e.by === 'her') a.dip = 1;
+      if (e.type === 'noticed') noticed = s.t;
+      if (e.type === 'trap') fooled = s.t; // she is not a good actress: one sees that she meant it
+      if (e.type === 'won') { const last = e.bout === BOUTS.length - 1, at = s.t + (last ? 0.2 + 1.9 : 0), text = LINES[e.bout]; line = { text, at, until: last ? Infinity : at + 0.9 + text.split(' ').length / 3 }; }
+      if (e.type === 'meet') happy = 0;
+    },
+    step(s, v, dt) {
+      const go = (k, to, tau) => { a[k] += (to - a[k]) * Math.min(1, dt / tau); };
+      a.time = s.t; const last = BOUTS.length - 1, dusk = BOUTS[s.bout] === 'dark', t = s.pt;
+      // who is there
+      a.who = BOUTS[s.bout]; a.gone = 0; a.enter = 0; a.lamp = dusk ? 0 : 1; let reach = 0;
+      if (s.phase === 'change') {
+        if (t < K.LEAVES) { a.who = BOUTS[s.bout - 1]; a.gone = glide(t / K.LEAVES); a.way = -1; a.lamp = 1; }
+        else { a.gone = 1 - glide((t - K.LEAVES) / K.COMES); a.way = 1; a.enter = a.gone; }
+        if (dusk) { const u = t - K.LEAVES - K.COMES; reach = u > 0.1 ? 1 : 0; a.lamp = 1 - glide((u - 0.55) / 1); }
+      }
+      if (s.bout === last && s.phase === 'end') { a.lamp = glide((t - 0.35) / 1.2); reach = t < 2.2 ? 1 : 0; }
+      a.step = a.gone > 0 ? s.pt * 8.5 : 0;
+      a.dark = dusk ? glide((0.35 - a.lamp) / 0.35) : 0;
+      go('reach', reach, 0.13);
+      if (s.phase === 'tapHer') a.nod = glide((t - 0.2) / 0.16) * (1 - glide((t - 0.46) / 0.24)); else if (s.phase === 'end') a.nod = glide((t - 1.75) / 0.2) * (1 - glide((t - 2.1) / 0.25)); else if (s.phase === 'tapMe') a.nod = glide((t - 0.3) / 0.12) * (1 - glide((t - 0.5) / 0.16)); else go('nod', 0, 0.08);
+      go('over', s.phase === 'won' || s.phase === 'change' || (s.phase === 'end' && t > 1.7) ? 1 : 0, s.phase === 'change' || s.phase === 'won' ? 0.16 : 0.1); // the bout is over: the point goes down
+      a.dip = Math.max(0, a.dip - dt / 0.42); a.jolt = Math.max(0, a.jolt - dt / 0.3);
+      // the face. It hears of what is coming only through the body, which the rules keep K.LEAD behind the blade.
+      const who = a.who === 'dark' ? 'agathe' : a.who, pretend = who === 'klara' && s.her.mode === 'feint' ? v.slump : 0, glad = Math.max(happy, s.t - noticed < 1.6 && s.t - noticed > K.LEAD ? 0.8 : 0, s.t - fooled > 0.12 && s.t - fooled < 1.3 ? 0.85 : 0), rest = s.phase !== 'fight';
+      if (s.t > blinkAt) { if (s.t > blinkAt + 0.13) blinkAt = s.t + 2.2 + 2.4 * Math.abs(Math.sin(s.t * 7.7)); }
+      const blink = s.t > blinkAt ? 0 : 1, calm = { agathe: 0.78, bruno: 0.92, klara: 0.62 }[who];
+      go('lid', blink * Math.max(0.05, Math.min(1.25, calm - 0.4 * v.slump - 0.22 * v.lean + 0.5 * v.fall + 0.22 * glad - a.nod * 0.6 - a.yawn * 0.6)), 0.035);
+      go('brow', 0.95 * v.fall + 0.45 * glad - 0.35 * v.lean + (who === 'klara' ? 0.35 : 0) * (1 - v.lean) + 0.7 * pretend + a.yawn * 0.7, 0.08);
+      go('knit', 0.9 * v.lean - 0.5 * v.slump - 0.4 * v.fall, 0.08);
+      go('smile', { agathe: 0.12, bruno: 0.55, klara: -0.12 }[who] + (who === 'bruno' ? 0.3 : 0.75) * glad - 0.55 * v.lean - 1.1 * v.fall - 0.3 * v.slump * (1 - pretend), 0.1);
+      go('open', Math.max(0.75 * v.fall, a.yawn, who === 'klara' && glad > 0.72 ? 0.45 : who === 'bruno' && glad > 0.6 ? 0.35 : 0), 0.06);
+      go('yawn', who === 'klara' && ((s.phase === 'change' && t > K.LEAVES + 0.5) || (rest && s.phase === 'rest' && s.pt % 6 > 2 && s.pt % 6 < 3.6)) ? 1 : 0, 0.15);
+      go('tilt', { agathe: 0.02, bruno: -0.05, klara: 0.1 }[who] + 0.13 * v.slump * (who === 'klara' ? 1.4 : 0.6) + 0.02 * Math.sin(s.t * 0.7), 0.12);
+      const look = pretend > 0.5 ? [0, 0.9] : s.phase === 'change' && dusk ? [reach, 0.1] : [-0.15 * v.side + 0.12 * Math.sin(s.t * 0.9), rest ? 0.25 : 0.62];
+      a.gaze[0] += (look[0] - a.gaze[0]) * Math.min(1, dt / 0.09); a.gaze[1] += (look[1] - a.gaze[1]) * Math.min(1, dt / 0.09);
+      if (happy && rest && s.phase !== 'tapHer') happy = Math.max(0, happy - dt / 5);
+      if (line && s.t > line.until) line = null;
+    },
+  };
+}
+
+// ---- src/sound.js
+// Steel as one continuous voice, and the small noises of the hall. Everything is made here; nothing is loaded. If anything fails the
+// game goes on in silence.
+const RATIOS = [1, 1.503, 2.756, 4.08, 5.404], LEVELS = [0.5, 0.26, 0.24, 0.13, 0.09];
+
+function noise(ctx, seconds) {
+  const b = ctx.createBuffer(1, Math.floor(ctx.sampleRate * seconds), ctx.sampleRate), d = b.getChannelData(0); let q = 11;
+  for (let i = 0; i < d.length; i++) { q = (q * 16807) % 2147483647; d[i] = q / 1073741823.5 - 1; }
+  return b;
+}
+
+function makeVoice(ctx) {
+  const out = ctx.createGain(), press = ctx.createDynamicsCompressor(); out.gain.value = 0.9; out.connect(press); press.connect(ctx.destination);
+  const hiss = noise(ctx, 2), body = ctx.createGain(), rough = ctx.createGain(); body.gain.value = 0; rough.gain.value = 1; body.connect(rough); rough.connect(out);
+  const tones = RATIOS.map((r, i) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 170 * r; g.gain.value = LEVELS[i]; o.connect(g); g.connect(body); o.start(); return { o, g, r, i }; });
+  // roughness: the loudness flutters, faster and deeper the harder they press
+  const flutter = ctx.createOscillator(), deep = ctx.createGain(); flutter.type = 'sawtooth'; flutter.frequency.value = 24; deep.gain.value = 0; flutter.connect(deep); deep.connect(rough.gain); flutter.start();
+  // the scrape of one edge along the other
+  const rub = ctx.createBufferSource(), band = ctx.createBiquadFilter(), scrape = ctx.createGain(); rub.buffer = hiss; rub.loop = true; band.type = 'bandpass'; band.frequency.value = 2600; band.Q.value = 2.2; scrape.gain.value = 0; rub.connect(band); band.connect(scrape); scrape.connect(out); rub.start();
+  const burst = (t, { type, freq, to = freq, q = 1, peak, attack = 0.002, fall }) => {
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(); s.buffer = hiss; f.type = type; f.Q.value = q; f.frequency.setValueAtTime(freq, t); f.frequency.exponentialRampToValueAtTime(to, t + attack + fall);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + attack + fall); s.connect(f); f.connect(g); g.connect(out); s.start(t, (t * 0.37) % 1); s.stop(t + attack + fall + 0.02);
+  };
+  const ring = (t, freq, peak, fall, bend = 1) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq * bend, t + fall); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + fall); o.connect(g); g.connect(out); o.start(t); o.stop(t + fall + 0.02); };
+  return {
+    out,
+    // force: the pressure; slide: points a second along or across the other blade
+    steel(t, force, slide) {
+      const f = Math.min(2.2, force), pitch = 150 + 118 * f + 26 * f * f, loud = f <= 0.004 ? 0 : 0.018 + 0.1 * Math.min(1.6, f) ** 1.4;
+      for (const { o, g, r, i } of tones) { o.frequency.setTargetAtTime(pitch * r * (1 + 0.0016 * i), t, 0.022); g.gain.setTargetAtTime(LEVELS[i] * (i < 2 ? 1 : 0.35 + 0.8 * f), t, 0.03); }
+      body.gain.setTargetAtTime(loud, t, loud ? 0.018 : 0.05); flutter.frequency.setTargetAtTime(21 + 24 * f, t, 0.05); deep.gain.setTargetAtTime(Math.min(0.6, Math.max(0, f - 0.35) * 0.46), t, 0.04);
+      band.frequency.setTargetAtTime(1900 + 1100 * f, t, 0.03); scrape.gain.setTargetAtTime(loud ? Math.min(0.16, (0.01 + slide / 5200) * (0.3 + f)) : 0, t, 0.025);
+    },
+    meet(t, k = 1) { for (const [f, p, d] of [[1240, 0.07, 0.34], [2110, 0.05, 0.26], [3480, 0.035, 0.16]]) ring(t, f, p * k, d, 0.995); burst(t, { type: 'highpass', freq: 3800, peak: 0.07 * k, fall: 0.03 }); },
+    tap(t) { ring(t, 172, 0.5, 0.11, 0.55); burst(t, { type: 'lowpass', freq: 1500, to: 300, peak: 0.5, fall: 0.06 }); burst(t + 0.004, { type: 'bandpass', freq: 900, q: 1.4, peak: 0.28, fall: 0.035 }); },
+    step(t, k = 1) { ring(t, 92, 0.24 * k, 0.09, 0.7); burst(t, { type: 'lowpass', freq: 520, to: 160, peak: 0.26 * k, fall: 0.07 }); },
+    breath(t, out1, k = 1) { burst(t, { type: 'bandpass', freq: out1 ? 1100 : 700, to: out1 ? 480 : 1500, q: 0.8, peak: 0.05 * k, attack: out1 ? 0.07 : 0.16, fall: out1 ? 0.5 : 0.16 }); },
+    air(t) { burst(t, { type: 'bandpass', freq: 500, to: 1500, q: 1.2, peak: 0.11, attack: 0.08, fall: 0.16 }); },
+    lamp(t) { for (let i = 0; i < 5; i++) burst(t + i * 0.17, { type: 'bandpass', freq: 2300 - i * 140, q: 9, peak: 0.07, fall: 0.03 }); },
+  };
+}
+
+function makeSound(now) {
+  let ctx = null, voice = null, dead = false, on = true, breathed = '', tick = 0, buzzOn = true, sx = 0, sy = 0;
+  const attempt = (f) => { try { f(); } catch { /* silence is allowed */ } };
+  const hears = () => on && voice && ctx.state === 'running';
+  const shake = (ms) => { if (buzzOn && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) attempt(() => navigator.vibrate(ms)); };
+  return {
+    get state() { return dead ? 'dead' : ctx ? ctx.state : 'none'; },
+    // only a lifted finger may start a sound
+    wake() { if (dead) return; attempt(() => { if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) { dead = true; return; } try { ctx = new C({ latencyHint: 'interactive' }); voice = makeVoice(ctx); } catch { dead = true; ctx = null; voice = null; return; } } if (ctx.state !== 'running') ctx.resume().catch(() => {}); }); },
+    set(sound, buzz) { on = sound; buzzOn = buzz; if (voice) attempt(() => { voice.out.gain.setTargetAtTime(on ? 0.9 : 0, ctx.currentTime, 0.02); }); if (!buzz && navigator.vibrate) attempt(() => navigator.vibrate(0)); },
+    hush(quiet) { if (voice) attempt(() => { voice.steel(ctx.currentTime, 0, 0); (quiet ? ctx.suspend() : ctx.resume()).catch(() => {}); }); },
+    told(e) {
+      if (e.type === 'tap') shake(e.by === 'me' ? 24 : 34); else if (e.type === 'meet') shake(12); else if (e.type === 'clack') shake(9);
+      if (!hears()) return; const t = ctx.currentTime + 0.001;
+      attempt(() => {
+        if (e.type === 'meet') voice.meet(t); else if (e.type === 'clack') voice.meet(t, 0.5 + e.force * 0.5); else if (e.type === 'tap') { voice.tap(t); voice.step(t + 0.3, 0.6); voice.step(t + 0.44, 0.5); }
+        else if (e.type === 'salute') { voice.air(t); voice.meet(t + 0.2, 0.35); } else if (e.type === 'near') voice.step(t, 0.6); else if (e.type === 'apart') { voice.step(t, 0.7); voice.step(t + 0.14, 0.5); }
+        else if (e.type === 'empty') { voice.air(t); voice.step(t + 0.16, 1.2); } else if (e.type === 'change') { for (let i = 0; i < 4; i++) voice.step(t + i * 0.19, 0.7 - i * 0.12); for (let i = 0; i < 4; i++) voice.step(t + 0.85 + i * 0.2, 0.35 + i * 0.12); if (e.bout === 3) voice.lamp(t + 2.2); }
+        else if (e.type === 'end') voice.lamp(t + 0.35);
+      });
+    },
+    // once a picture: the voice of the steel, the ticks in the hand, the breath that goes with the body and never before it
+    hold(s, dt) {
+      const slide = dt > 0 ? Math.hypot(s.me.x - sx, s.me.y - sy) / dt : 0; sx = s.me.x; sy = s.me.y;
+      const force = s.phase === 'fight' && s.touch ? s.F : 0;
+      if (force > 0.52) { const t = now(), gap = Math.max(0.045, 0.27 - 0.17 * force); if (t - tick >= gap) { tick = t; shake(6); } }
+      if (!hears()) return; attempt(() => {
+        voice.steel(ctx.currentTime, force, slide);
+        const b = s.phase !== 'fight' ? '' : s.slump > 0.35 ? 'out' : s.lean > 0.35 ? 'in' : ''; if (b && b !== breathed) voice.breath(ctx.currentTime, b === 'out', b === 'out' ? 1 : 0.8); breathed = b;
+      });
+    },
+  };
+}
+
+// ---- src/main.js
+// Puts the rules, the picture, the sound and the thumb together.
+
+const now = () => performance.now() / 1000, KEY = 'fuehlen', MADE = 1;
+const query = new URLSearchParams(location.search);
+const canvas = document.getElementById('picture'), g = canvas.getContext('2d', { alpha: false });
+const page = document.getElementById('pause'), mark = document.getElementById('mark');
+
+// ---- what is kept from one opening to the next
+const kept = { made: MADE, bout: 0, stage: 0, taught: false, seen: 0, fooled: false, sound: true, buzz: true, b: false };
+try { const old = JSON.parse(localStorage.getItem(KEY)); if (old && old.made === MADE) Object.assign(kept, old); } catch { /* no storage: a fresh start each time */ }
+// bout and stage are the place in the version that is played; kept.other is the place in the one that is not, once it has been played
+function change(b) { if (b === kept.b) return; const { bout, stage } = kept; Object.assign(kept, { bout: 0, stage: 0 }, kept.other, { other: { bout, stage }, b }); }
+if (query.has('version')) change(query.get('version') === 'b');
+const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(kept)); } catch { /* the same */ } };
+
+let sim, before, after, ahead = 0, last = now(), paused = false, scale = 1, high = K.LOW, left = 0, top = 0;
+const ui = { time: 0, title: 1, asks: true, finger: null, shown: null, line: null };
+const view = makeView(), acting = makeActing(), sound = makeSound(now);
+
+function start(greet = false) {
+  sim = create({ greet, seed: Math.floor(Math.random() * 1e9), bout: kept.bout, teach: !kept.taught, seen: kept.seen, fooled: kept.fooled, b: kept.b });
+  acting.reset(); sim.stage = kept.taught ? 0 : kept.stage; before = after = look(sim); Object.assign(ui, { time: 0, title: 1, finger: null, shown: null, line: null });
+}
+
+function fit() {
+  const w = window.innerWidth, h = window.innerHeight;
+  scale = Math.min(w / K.WIDE, h / K.LOW); high = Math.min(K.HIGH, h / scale);
+  const cw = K.WIDE * scale, ch = high * scale, dense = Math.min(2, window.devicePixelRatio || 1);
+  left = (w - cw) / 2; top = (h - ch) / 2;
+  canvas.width = Math.round(cw * dense); canvas.height = Math.round(ch * dense);
+  Object.assign(canvas.style, { left: `${left}px`, top: `${top}px`, width: `${cw}px`, height: `${ch}px` });
+  ui.clear = K.WIDE - 24 - 44 / scale; // where the pause mark begins, in points of the picture
+  Object.assign(mark.style, { left: `${left + cw - 24 * scale - 44}px`, top: `${top + 10}px` });
+}
+const place = (x, y) => [(x - left) / scale, (y - top) / scale - (high - K.LOW) / 2];
+const thumb = listen(canvas, place, now);
+let held = { down: false, x: 206, y: 540 };
+
+const log = []; // what happened, for the checks
+function told(e) {
+  log.push(`${e.t.toFixed(3)} ${e.type}${e.by ? ' ' + e.by : ''}`); if (log.length > 400) log.shift();
+  if (e.type === 'won') { if (e.bout === 0) { kept.taught = true; kept.stage = 0; } kept.bout = Math.min(BOUTS.length - 1, e.bout + 1); keep(); }
+  if (e.type === 'tap' && e.by === 'me') { kept.seen = sim.seen; kept.fooled = sim.fooled; if (!kept.taught && sim.bout === 0) kept.stage = Math.min(2, sim.stage + 1); keep(); }
+  if (e.type === 'end') { kept.bout = 0; keep(); }
+  acting.told(e, sim); sound.told(e);
+  if (e.type === 'again') start();
+}
+
+function hints(dt) {
+  let want = null;
+  if (sim.phase === 'rest' && !held.down) want = sim.greet ? { kind: 'tap' } : sim.fresh || sim.pt > 0.7 ? { kind: 'touch' } : null;
+  else if (sim.phase === 'end' && sim.open) want = { kind: 'tap' };
+  else if (sim.phase === 'fight' && sim.hint && (sim.hint.kind === 'press' || sim.her.mt > 0.2)) want = sim.hint;
+  const now = ui.shown;
+  if (want && (!now || now.kind !== want.kind)) ui.shown = { kind: want.kind, side: want.side, ...(now && now.kind === 'shove' && want.kind === 'round' ? { t: now.t, age: now.age } : { t: 0, age: 0 }), gone: 0 };
+  else if (!want && now) { now.gone += dt; if (now.kind === 'touch' || now.kind === 'tap' ? now.gone > 0.12 : now.age > 0.85 && now.gone > 0.14) ui.shown = null; }
+  if (ui.shown) { ui.shown.t += dt; ui.shown.age += dt; ui.shown.side = Math.abs(sim.me.x) > 14 ? Math.sign(sim.me.x) : 0; ui.finger = fingerAt(ui.shown, ui.shown.t, sim.b); if (!want && ui.shown.age > 0.85) ui.finger.alpha *= Math.max(0, 1 - ui.shown.gone / 0.14); } else ui.finger = null;
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  const t = now(), dt = Math.min(0.1, Math.max(0, t - last)); last = t;
+  if (paused) return;
+  ahead += dt; ui.time += dt;
+  let n = Math.floor(ahead / K.STEP + 1e-6); ahead -= n * K.STEP;
+  const from = t - ahead - n * K.STEP;
+  for (let i = 1; i <= n; i++) {
+    // what the thumb did up to this step; the last step takes everything there is, so that this very picture shows it
+    while (thumb.queue.length && (i === n || thumb.queue[0].t <= from + i * K.STEP)) { const q = thumb.queue.shift(), turned = q.down !== held.down; held = q; if (turned) break; }
+    step(sim, held); before = after; after = look(sim);
+    for (const e of sim.events.splice(0)) told(e);
+  }
+  hints(dt); sound.hold(sim, dt);
+  ui.asks = sim.phase === 'rest'; ui.title = Math.max(0, Math.min(1, ui.title + (sim.first || sim.open ? 1 : -1) * dt * 2.5));
+  const dense = canvas.width / K.WIDE;
+  g.setTransform(dense, 0, 0, dense, 0, ((high - K.LOW) / 2) * dense);
+  const v = between(before, after, Math.min(1, ahead / K.STEP));
+  acting.step(sim, v, dt); ui.line = sim.open ? null : acting.line;
+  view.draw(g, v, acting.a, ui);
+}
+
+// ---- the pause page
+function pause(on) { if (paused === on) return; paused = on; page.hidden = !on; mark.hidden = on; thumb.lift(); held = { ...held, down: false }; thumb.queue.length = 0; last = now(); sound.hush(on); if (on) rows(); }
+function rows() {
+  page.replaceChildren();
+  const row = (text, act) => { const b = document.createElement('button'); b.textContent = text; b.addEventListener('click', act); page.append(b); };
+  const again = (more) => { Object.assign(kept, { bout: 0, stage: 0, ...more }); keep(); start(); pause(false); }, set = () => { keep(); sound.set(kept.sound, kept.buzz); rows(); };
+  row('Go on', () => pause(false));
+  row('Begin again', () => again({}));
+  row('See the opening again', () => again({ taught: false, seen: 0, fooled: false }));
+  row(`Sound: ${kept.sound ? 'on' : 'off'}`, () => { kept.sound = !kept.sound; set(); });
+  row(`Vibration: ${kept.buzz ? 'on' : 'off'}`, () => { kept.buzz = !kept.buzz; set(); });
+  row(kept.b ? 'The first version: go round yourself' : 'The other version: push or give way', () => { change(!kept.b); keep(); start(); pause(false); });
+}
+mark.addEventListener('pointerup', () => pause(true)); // not click: that never comes from a second finger while the thumb is down
+window.addEventListener('pointerup', () => sound.wake(), true);
+document.addEventListener('visibilitychange', () => { if (!paused) sound.hush(document.hidden); });
+window.addEventListener('resize', fit);
+
+sound.set(kept.sound, kept.buzz); fit(); start(true); requestAnimationFrame(frame);
+window.__game = { get sim() { return sim; }, get paused() { return paused; }, get sound() { return sound.state; }, kept, ui, log, acting: acting.a, makeVoice }; // only read by the checks
+
+})();
+</script>
+</body>
+</html>
