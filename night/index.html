@@ -95,6 +95,12 @@ const K = {
   HINT_LATE: 9, // later in the game it waits much longer
   HINT_LINE: 5, // the first time the basket hangs there: only this long
   HINT_EDGE: 4, // the first time she stands so long at an edge and it is not dark below, the finger shows where
+  // the opening, seen again from the pause page: when it is over, and he is back in his own evening
+  VISIT_SNEEZE: 2.7, // the baker has sneezed and looked at the cat
+  VISIT_QUIET: 1.6, // or she lies on her cushion, and the thumb is gone for so long
+  VISIT_LONG: 8, // or the night is somewhere else
+  VISIT_FADE: 1.6, // how long the one picture takes to become the other
+
   HINT_LOST: 12, // the first time through: nothing has got on for so long, and it shows itself beside a busy thumb as well
 }
 return { liftAt, K }
@@ -2941,6 +2947,8 @@ class Scene {
     this.lag = { x: 0, y: 0, r: 0 }
     this.time = 0
     this.title = 1
+    this.old = null // the last picture of the opening seen again, while it turns into his own evening
+    this.fade = 0
     this.puffs = []
   }
 
@@ -2948,7 +2956,7 @@ class Scene {
   resize(pw, ph, scale, top) {
     this.canvas.width = pw
     this.canvas.height = ph
-    Object.assign(this, { pw, ph, S: scale, top })
+    Object.assign(this, { pw, ph, S: scale, top, old: null, fade: 0 })
     this.dayPic = this.paint(DAY, false)
     this.nightPic = this.paint(NIGHT, true)
     const lamp = this.paint(LAMP, true)
@@ -3186,7 +3194,24 @@ class Scene {
     }
     this.toWorld(g)
     this.hint(g, sim)
+    if (this.old) {
+      // a touch does not have to wait for it
+      this.fade = Math.max(0, this.fade - (dt / K.VISIT_FADE) * (sim.night.on ? 5 : 1))
+      g.setTransform(1, 0, 0, 1, 0, 0)
+      g.globalAlpha = smooth(0, 1, this.fade)
+      g.drawImage(this.old, 0, 0)
+      g.globalAlpha = 1
+      if (!this.fade) this.old = null
+      this.toWorld(g)
+    }
     this.mark(g, sim)
+  }
+  // What is on the glass now turns slowly into what comes next.
+  turn() {
+    const { c, g } = makeCanvas(this.pw, this.ph, false)
+    g.drawImage(this.canvas, 0, 0)
+    this.old = c
+    this.fade = 1
   }
   farCorner(x, y) {
     const h = this.ph / this.S
@@ -3798,6 +3823,7 @@ class Sound {
     this.failed = false
     this.r = rng(9)
     this.dark = 0
+    this.come = 1 // less while the opening seen again turns into his evening
   }
   // Called when a finger lifts: the first moment the browser allows it.
   wake() {
@@ -4228,7 +4254,7 @@ class Sound {
         if (d < 0.4) this.gull()
         this.nextGull = now + 5 + this.r() * 9
       }
-      set(this.evening, 0.6 * (dusk ? clamp((sim.dusk.t - 2.5) / 4) * (1 - 0.6 * clamp(v.nr / 74)) : 0))
+      set(this.evening, 0.6 * this.come * (dusk ? clamp((sim.dusk.t - 2.5) / 4) * (1 - 0.6 * clamp(v.nr / 74)) : 0))
       this.waltz(now, dusk && sim.dusk.t > 1)
     } catch {}
   }
@@ -4290,7 +4316,7 @@ const set = { sound: kept.sound !== false, vibration: kept.vibration !== false, 
 const saves = { a: kept.a || null, b: kept.b || null }
 let writes = true
 function keep() {
-  saves[set.version] = sim.save()
+  if (!visit) saves[set.version] = sim.save()
   if (!writes) return
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...set, ...saves }))
@@ -4301,6 +4327,9 @@ function keep() {
 
 const start = (save, opening) => new Sim({ version: set.version, seed: 1 + ((Date.now() / 1000) & 0xffff), save, opening })
 let sim = start(saves[set.version], !set.seen)
+// While he only looks at the opening again, his own evening stands still here, and nothing of what he sees is kept.
+let visit = null
+const beyond = (s) => s.dusk.on || s.cat.s >= CAT_END // she has been on her cushion: the opening lies behind him
 const scene = new Scene(canvas), sound = new Sound()
 sound.on = set.sound
 
@@ -4425,8 +4454,17 @@ pause.addEventListener('click', (e) => {
   const what = e.target.closest('button')?.dataset.do
   if (!what || performance.now() - openedAt < 250) return
   if (what === 'on') closePause()
-  if (what === 'again' || what === 'opening') {
-    sim = start(null, what === 'opening')
+  if (what === 'again') {
+    visit = null
+    sim = start(null, false)
+    begun = false
+    keep()
+    closePause()
+  }
+  if (what === 'opening') {
+    const own = visit ? visit.own : sim
+    visit = beyond(own) ? { own, long: 0, quiet: 0 } : null
+    sim = start(null, true)
     begun = false
     keep()
     closePause()
@@ -4441,6 +4479,7 @@ pause.addEventListener('click', (e) => {
   }
   if (what === 'version') {
     keep()
+    visit = null
     set.version = set.version === 'a' ? 'b' : 'a'
     sim = start(saves[set.version], !set.seen)
     keep()
@@ -4449,6 +4488,22 @@ pause.addEventListener('click', (e) => {
   label()
   keep()
 })
+
+// The opening seen again is over once she lies on her cushion and the baker has sneezed, or the thumb is gone. Then the
+// picture turns slowly into the evening he came from; a thumb that is still down does nothing in it.
+function leaveOpening(dt) {
+  if (sim.cat.s < CAT_END) return
+  visit.long += dt
+  visit.quiet = sim.night.on ? 0 : visit.quiet + dt
+  if (sim.baker.t >= K.VISIT_SNEEZE || visit.quiet >= K.VISIT_QUIET || visit.long >= K.VISIT_LONG) goBack()
+}
+function goBack() {
+  thumb = null
+  sim = visit.own
+  visit = null
+  scene.turn()
+  keep()
+}
 
 // ---- very short ticks for what really happens
 const TICKS = { shutter: 10, window: 5, lamp: 9, land: 9, oven: 16, sneeze: 12, slap: 7, hang: 8, doorOpen: 10, meet: 16, dusk: 20 }
@@ -4479,6 +4534,7 @@ function frame(now) {
     }
     sim.events.length = 0
   }
+  if (visit) leaveOpening(dt)
   const k = owed / K.STEP, a = sim.prev, b = sim.v
   for (const n in b) view[n] = a[n] === undefined ? b[n] : a[n] + (b[n] - a[n]) * k
   if (thumb && sim.night.on && !sim.night.lift) {
@@ -4487,6 +4543,7 @@ function frame(now) {
     view.ny = thumb.y - liftAt(thumb.y)
   }
   scene.draw(sim, view, dt)
+  sound.come = 1 - scene.fade
   sound.update(sim, view, dt)
   if (!begun) begun = true
 }
