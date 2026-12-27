@@ -69,6 +69,7 @@ const K = {
   CAT_EDGE: 13, // how far inside the dark she keeps
   CAT_CHASE: 1.5, // when the night runs away from her she runs after it for so long
   CAT_REACH: 95, // if it is no farther off than this
+  CAT_DOWN: 30, // the night has its middle so far below her: she goes to where the roof lets her down
   EYE: 0.22, // dark this long, and she opens her eyes
   HEAD: 2.6, // held on, she lifts her head after this
   RISE: 4.4, // and gets up after this
@@ -81,6 +82,8 @@ const K = {
   FISHER: 27,
   MEET: 50, // so close that they can take hands
   MEET_TIME: 0.7,
+  MEET_SEEN: 1.8, // the first time the two are left alone for this long before the night spreads, however soon the thumb is gone
+  SHOVE: 2.6, // so often the baker pushes at the basket that still hangs in front of his shop
   LANTERN: 72, // her lantern is light enough for him this far
   DUSK_TIME: 7,
   SWELL: 9, // held on when all four have their evening, the night spreads by itself
@@ -90,6 +93,9 @@ const K = {
   HINT_SLIDE: 1.7,
   HINT_CALM: 5, // no finger while something is still going on: this long nothing new, and the thumb quite still
   HINT_LATE: 9, // later in the game it waits much longer
+  HINT_LINE: 5, // the first time the basket hangs there: only this long
+  HINT_EDGE: 4, // the first time she stands so long at an edge and it is not dark below, the finger shows where
+  HINT_LOST: 12, // the first time through: nothing has got on for so long, and it shows itself beside a busy thumb as well
 }
 return { liftAt, K }
 })()
@@ -280,6 +286,11 @@ function bakerPose(sim) {
     const k = clamp((t - 13.8) / 1.1)
     return Object.assign(o, up, { x: 8 + k * 34, lx: -6 + k * 6, ly: -14, rx: 14 + k * 8, ry: -17 - k * 3, peel: 1, pa: -0.3 - k * 0.1, lean: k * 8, hd: -0.05, brow: 0.8 })
   }
+  if (sim.shoves) {
+    // the basket still hangs before his shop: he reaches out with the peel and pushes, and looks after it
+    const u = (sim.v.breath + 0.1) % K.SHOVE, k = clamp(u / 0.4) - clamp((u - 1) / 0.5)
+    return Object.assign(o, up, { x: 28 + k * 16, lx: -5 + k * 5, ly: -14, rx: 14 + k * 8, ry: -17 - k * 3, peel: 1, pa: -0.3 - k * 0.1, lean: k * 9, hd: -0.05, brow: 0.8 })
+  }
   // done: he leans on the counter beside the cat, and strokes her now and then
   const s = sim.v.breath % 7
   const eat = sim.dusk.on && s > 3.4 && s < 4.6
@@ -401,6 +412,8 @@ class Sim {
     this.hint = null
     this.learnt = { press: 0, slide: 0 }
     this.stuck = 0
+    this.lost = 0 // how long nobody has got any further
+    this.edge = 0 // how long she has stood at an edge
     this.calm = 0
     this.swell = 0
     this.lamps = LAMPS.map(() => 0)
@@ -559,7 +572,7 @@ class Sim {
   lifted() {
     if (this.ready && !this.dusk.on) {
       this.dusk.on = true
-      this.dusk.t = 0
+      this.dusk.t = this.opening ? Math.min(0, this.widow.met - K.MEET_SEEN) : 0
       this.dusk.x = this.v.nx
       this.dusk.y = this.v.ny
       this.dusk.r = this.v.nr
@@ -617,7 +630,8 @@ class Sim {
     const s = this.stage
     if (s === 'open') return 0
     if (s === 'baker') return this.baker.t < BAKE.done ? 1 : -1
-    if (s === 'line' || s === 'house' || s === 'steps' || s === 'ready') return 2
+    // while the basket hangs on the line it is the basket that moves, and no lamp beside it
+    if (s === 'house' || s === 'steps' || s === 'ready') return 2
     return -1
   }
 
@@ -829,6 +843,9 @@ class Sim {
       consider(s, x, y)
     }
     CATWAY.forEach((n, i) => consider(CAT_AT[i], n.x, n.y))
+    // the night pulls her down: she goes to the end of the roof where she can jump, and waits there
+    const here = catSeg(c.s)
+    if (here !== SILL && ny - catPoint(c.s).y > K.CAT_DOWN) best = Math.max(best, CATWAY[here].go === 'walk' ? CAT_AT[here + 1] : CAT_AT[here])
     // the sill counts as one place, and so do the two ledges on the way
     if (best >= CAT_AT[SILL]) return CAT_END
     for (const s of CAT_AT) if (Math.abs(s - best) < 16) return s
@@ -870,7 +887,11 @@ class Sim {
     const pull = (b.speed - (b.last || 0)) / dt
     b.last = b.speed
     b.sv = (b.sv || 0) + (-(b.sa || 0) * 60 - (b.sv || 0) * 1.6 - pull * 0.02) * dt
-    if (!this.night.on && this.idle % 2.7 < dt) b.sv += 0.5
+    if (!this.night.on && this.idle % 2.7 < dt) b.sv += 1.3
+    if (this.shoves && (v.breath - 0.6) % K.SHOVE < dt) {
+      b.sv += 1.3
+      this.emit('pulley')
+    }
     b.sa = (b.sa || 0) + b.sv * dt
     v.swing = b.sa
     v.basketX = b.x
@@ -879,6 +900,11 @@ class Sim {
       this.stuck = 0
       this.emit('arrive')
     }
+  }
+
+  // The basket has not got anywhere yet: the baker reaches out and pushes at it.
+  get shoves() {
+    return this.baker.awake && this.baker.t >= BAKE.done && this.bread.at === 1 && this.bread.x < BASKET0 + 8
   }
 
   // ---- the widow: her light comes down through the house, then the door opens
@@ -928,7 +954,7 @@ class Sim {
       if (w.awake && this.dusk.t > 1.6 && w.q > HOME_W) {
         sp = -K.WIDOW * 0.8
       }
-    } else if (w.awake && f.q - w.q > K.MEET - 4 && this.time) {
+    } else if (w.awake && f.q - w.q > K.MEET - 4 && !(f.awake && f.q > FISHER_START + 20)) { // she waits at the top while he is still far down
       const n = wayPoint(w.q + 5)
       if (this.dark(n.x, n.y - 34, 18) && (w.wait = (w.wait || 0) + dt) > 0.9) sp = K.WIDOW
     }
@@ -948,8 +974,10 @@ class Sim {
   stepFisher(dt) {
     const f = this.fisher, w = this.widow, v = this.v
     if (!f.here) {
-      if (this.bread.at < 1) return
-      f.here = true // the bread hangs on the line: he comes home from the boats
+      // He comes home from the boats. The first time only when her door opens, so that he does not
+      // come while something else is to be seen: the basket alone on the line, then her light on its way down.
+      if (this.bread.at < 1 || (this.opening && w.t < 4.1)) return
+      f.here = true
     }
     const p = wayPoint(f.q)
     const nearLamp = w.out && w.awake && f.q - w.q < K.LANTERN
@@ -1006,22 +1034,30 @@ class Sim {
     this.stuck += dt
     this.calm += dt
     if (n.on && !(this.calm > 0.02)) [this.lastX, this.lastY] = [this.v.nx, this.v.ny + liftAt(this.v.ny + K.LIFT)]
+    this.farthest = Math.max(this.farthest || 0, c.s) // to and fro on one roof is not getting on
+    const got = c.wake + this.farthest / 8 + this.baker.t + this.bread.at + this.bread.x / 8 + this.widow.t + (this.widow.q - this.fisher.q) / 8 + this.widow.met
+    this.lost = Math.abs(got - (this.got ?? got + 1)) > 0.5 ? 0 : this.lost + dt
+    if (!this.lost) this.got = got
+    this.edge = n.on && !c.jump && CATWAY[CAT_AT.indexOf(c.s)]?.go === 'jump' ? this.edge + dt : 0
+    const lost = this.opening && (this.lost > K.HINT_LOST || this.edge > K.HINT_EDGE)
     const p = catPoint(c.s)
     let h = null
     if (stage === 'open') {
       const wait = !this.opening ? K.HINT_LATE : this.touches === 0 ? K.HINT_PRESS : K.HINT_AGAIN
-      if (!n.on && this.idle > wait) h = { kind: 'press', x: p.x, y: p.y - 14 }
+      if (lost || (!n.on && this.idle > wait)) h = { kind: 'press', x: p.x, y: p.y - 14 }
       else if (n.on && !c.dark && this.calm > K.HINT_CALM) h = { kind: 'press', x: p.x, y: p.y - 14 }
     } else if (stage === 'cat') {
       if ((c.walked || 0) - (this.mark || 0) > 26) {
         this.mark = c.walked
         this.stuck = 0
       }
-      const next = this.nextOnWay()
-      const first = this.opening && (c.walked || 0) < 60, down = p.i >= 1 && c.s <= CAT_AT[3] + 2
+      const first = this.opening && (c.walked || 0) < 60 && !lost
+      // later it shows the whole way: along the roof and down
+      const next = first || CATWAY[p.i].go !== 'walk' ? this.nextOnWay() : CATWAY[Math.min(CATWAY.length - 1, p.i + 2)]
+      const down = p.i >= 1 && c.s <= CAT_AT[3] + 2
       const wait = first ? K.HINT_SLIDE : down && this.opening ? K.HINT_CALM - 1.5 : K.HINT_LATE * 0.7
-      if (c.state !== 'rise' && !c.jump && this.stuck > wait && (n.on ? c.gone === 0 && this.calm > wait : this.idle > (first ? 1.2 : 4))) h = { kind: 'slide', x: p.x, y: p.y - 14, x2: next.x, y2: next.y - 14 }
-    } else if (!n.on && this.idle > K.HINT_LATE) {
+      if (c.state !== 'rise' && !c.jump && (lost || (this.stuck > wait && (n.on ? c.gone === 0 && this.calm > wait : this.idle > (first ? 1.2 : 4))))) h = { kind: 'slide', x: p.x, y: p.y - 14, x2: next.x, y2: next.y - 14 }
+    } else if (lost || (!n.on && this.idle > (stage === 'line' && this.opening ? K.HINT_LINE : K.HINT_LATE))) {
       if (stage === 'baker') h = { kind: 'press', x: 96, y: 498 }
       if (stage === 'line') h = { kind: 'slide', x: this.bread.x, y: lineY(this.bread.x) + 10, x2: BASKET1, y2: lineY(BASKET1) + 10 }
       if (stage === 'house') h = this.widow.t < 1.9 ? { kind: 'press', x: HWIN.up.x, y: HWIN.up.y } : { kind: 'press', x: 290, y: 556 }
@@ -2358,12 +2394,14 @@ function drawFisher(g, v, sim, mode, lit) {
   const bob = -Math.abs(Math.sin(cnt * PI)) * 1.8 * w
   const hip = lerp(-31 + bob, -5.5, sit), sho = hip - 24
   const drop = lerp(0, sim.fisher.up < 0.35 && !sim.dusk.on ? STEP_H : 6, sit)
+  // On her doorstep his feet stand apart and the trousers are seen: with high boots side by side two strangers took them for a small dark animal.
+  const home = sim.dusk.on ? sit : 0, shaft = lerp(0.45, 0.86, home)
   const leg = (i, near) => {
     const standX = i ? 3 : -3
-    const px = lerp(lerp(standX, feet[i][0], 0.35 + 0.65 * w), 16 + (i ? 3 : -2), sit), py = lerp(feet[i][1], drop, sit)
+    const px = lerp(lerp(standX, feet[i][0], 0.35 + 0.65 * w), 16 + (i ? 3 + 2 * home : -2 - 4 * home), sit), py = lerp(feet[i][1], drop, sit)
     const k = knee(0, hip, px, py - 3, 16.5, 16.5, -1)
-    limb(g, [[0, hip], k, [px, py - 4]], [5.4, 4.6, 3.8], c(near ? '#4d5a72' : '#3d4860'))
-    limb(g, [[lerp(k[0], px, 0.45), lerp(k[1], py - 3, 0.45)], [px, py - 3]], [4.7, 4.2], c(near ? '#4a3a36' : '#3a2d2c'))
+    limb(g, [[0, hip], k, [px, py - 4]], [5.4, 4.6 - home, 3.8 - home], c(near ? (home > 0.5 ? '#6b7da0' : '#4d5a72') : '#3d4860'))
+    limb(g, [[lerp(k[0], px, shaft), lerp(k[1], py - 3, shaft)], [px, py - 3]], [4.7, 4.2], c(near ? '#4a3a36' : '#3a2d2c'))
     limb(g, [[px - 1, py - 2.2], [px + 5.4, py - 1.9]], [2.7, 2.2], c(near ? '#4a3a36' : '#3a2d2c'))
   }
   // the basket on his back, or beside him on the step
@@ -3630,13 +3668,14 @@ class Scene {
       }
     }
     if (this.sim.baker.awake) {
-      // a sneeze goes one way
+      // A sneeze goes one way: down into the flour on the counter. Before the dark mouth of the oven it looked like smoke from a fire
+      // that would not light.
       const u = (bt - 1) / 1.1
       if (u > 0 && u < 1) for (let i = 0; i < 26; i++) {
-        const a = Math.sin(i * 7.3) * 0.62 + 0.12, d = (3 + ((i * 17) % 47)) * (1 - (1 - u) ** 3) + 5, r = 1 + ((i * 5) % 4) * 0.9 + u * 3.4
+        const a = Math.sin(i * 7.3) * 0.5 + 1.2, d = (3 + ((i * 17) % 23)) * (1 - (1 - u) ** 3) + 4, r = 1 + ((i * 5) % 4) * 0.7 + u * 1.6
         g.fillStyle = `rgba(255,246,226,${(1 - u) * 0.55})`
         g.beginPath()
-        g.arc(108 + Math.cos(a) * d, 502 + Math.sin(a) * d + u * 7, r, 0, 7)
+        g.arc(105 + Math.cos(a) * d * 0.9, Math.min(526 - r * 0.6, 506 + Math.sin(a) * d), r, 0, 7)
         g.fill()
       }
       for (const at of [5.2, 5.9, 6.6, 7.75]) puff(at, 102, 524, 7, 15)
