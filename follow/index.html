@@ -58,6 +58,7 @@ const C = {
   BEND_FULL: 150, // from this far away
   PUDDLE_GAP: 12, // the collector keeps this far from a puddle
   WRITE: 0.75,
+  WRITE_FIRST: 1.5, // the first puddle he ever writes down
 
   MEET: 50, // the wolf and the child have met
   FLEE_SPEED: 235,
@@ -67,10 +68,19 @@ const C = {
   HOME_NEAR: 62,
   ENTER_SPEED: 130,
   COME_SPEED: 120, // walking in from the edge of the moor
-  WET: 5, // so far past the rim the ground is gone
+  WET: 0, // the rim that is seen is the rim that counts
+  OVER: 6, // a light so far over the water is followed all the way, into it
   SINK_DEPTH: 24,
   SINK_TIME: 0.3,
   WOLF_RISE: 1,
+  // the first wolf, in the opening
+  WOLF_LOOK: 1.5, // he is looked at this long before anything goes on
+  WOLF_WAIT: 3, // a light that rests in the right place already counts after this long
+  WOLF_KEEN: 30, // and sees the light from this much further off
+  WATCH: 2, // meanwhile the child stands and watches him, at most this long
+  SPLASH_LOOK: 1.2, // and this long after he has gone in
+  CALL: 26, // the light has to move this far to call somebody who got up in it
+  CALL_WAIT: 1.5, // or has to go on resting there this long, while he is looked at
   OVER_WAIT: 1.1, // from the last one in to the last picture
 };
 
@@ -277,10 +287,11 @@ const PUDDLES = [
 ];
 
 // [who, where, how, cue]. With a cue somebody comes later: when the one it names has got further up than that line, or is in.
+// 'dark': he lies close to the door, so he gets up only where the light does not fall, and is seen before he comes.
 // The wolf gets up out of the reeds where he lay; the others walk in from the nearer edge.
 const NIGHTS = [
   { rest: { x: 206, y: 684 }, walkers: [['child', STONE.x, STONE.y + 4, 'sit'], ['wolf', 38, 346, 'hide', ['child', 575]]] },
-  { rest: { x: 206, y: 684 }, walkers: [['fiddler', 96, 708, 'idle'], ['child', 60, 500, 'hide', ['fiddler', 505]], ['wolf', 372, 350, 'hide', ['fiddler', 330]]] },
+  { rest: { x: 206, y: 684 }, walkers: [['fiddler', 96, 708, 'idle'], ['child', 90, 512, 'hide', ['fiddler', 505]], ['wolf', 372, 350, 'hide', ['fiddler', 330, 'dark']]] },
   { rest: { x: 206, y: 684 }, puddles: true, walkers: [
     ['collector', 236, 722, 'idle'], ['wolf', 42, 500, 'hide', ['collector', 590]], ['child', 352, 566, 'hide', ['collector', 330]], ['fiddler', 62, 708, 'hide', ['child', 320]]] },
 ];
@@ -524,13 +535,16 @@ function puddle(g, u, q) {
   g.fillStyle = q ? 'rgba(92,62,34,0.6)' : 'rgba(16,34,40,0.6)'; edge(3.5); g.fill();
   const d = g.createLinearGradient(0, u.y - u.ry, 0, u.y + u.ry);
   if (q) { d.addColorStop(0, '#4c5a5c'); d.addColorStop(0.7, '#6f7a72'); d.addColorStop(1, '#a89468'); } else { d.addColorStop(0, '#2b5262'); d.addColorStop(1, '#4d7a8a'); }
-  g.fillStyle = d; edge(0); g.fill();
+  g.fillStyle = d; edge(0); g.globalAlpha = 0.5; g.fill(); g.globalAlpha = 1;
   g.save(); g.clip();
   const r = chance(u.x);
+  // shallow: the path, its pebbles and the grass show through
+  for (let i = 0; i < 13; i++) { g.fillStyle = q ? `rgba(${80 + r() * 30 | 0},72,50,0.7)` : 'rgba(18,42,50,0.7)'; g.beginPath(); g.ellipse(u.x + (r() - 0.5) * u.rx * 1.7, u.y + (r() - 0.5) * u.ry * 1.6, 1.4 + r() * 2, 0.9 + r(), 0, 0, 7); g.fill(); }
   for (let i = 0; i < 7; i++) { g.fillStyle = q ? `rgba(255,226,170,${0.2 + r() * 0.3})` : `rgba(196,226,236,${0.16 + r() * 0.24})`; g.beginPath(); g.ellipse(u.x + (r() - 0.5) * u.rx * 1.5, u.y + (r() - 0.5) * u.ry * 1.5, 3 + r() * 9, 0.6, 0, 0, 7); g.fill(); }
   g.restore();
   g.strokeStyle = q ? '#a88f3e' : '#2f6462'; g.lineWidth = 1.1; // grass at its edge
   for (let i = 0; i < 16; i++) { const a = r() * 6.28, x = u.x + Math.cos(a) * (u.rx + 1), y = u.y + Math.sin(a) * (u.ry + 1); g.beginPath(); g.moveTo(x, y + 1); g.lineTo(x + (r() - 0.5) * 5, y - 5 - r() * 5); g.stroke(); }
+  for (const [px, py] of [[-0.55, 0.1], [-0.12, 0.55], [0.2, -0.25], [0.6, 0.3]]) for (let k = -1; k <= 1; k++) { const x = u.x + px * u.rx + k * 1.8, y = u.y + py * u.ry; g.beginPath(); g.moveTo(x, y); g.lineTo(x + k * 2.4, y - 7 - r() * 4); g.stroke(); } // tufts that stand in it
 }
 
 function grass(g, P, puddles) {
@@ -1043,7 +1057,10 @@ const { build, drawParts, stance } = $puppets_js;
 
 const TAU = Math.PI * 2, WIN = { x: 40, y: 92, w: 332, h: 232 }, TABLE = 262, GROUND = 512;
 const SEAT = { child: 0, wolf: 1, fiddler: 2, collector: 3 };
-const READY = 0.7, STILL = 0.5; // the ways on wait for the picture, and for a lifted thumb
+// The ways on wait for the picture, and for a thumb that has been still: tapping once a second is not an answer yet.
+// A thumb that lay on the glass for a while and was lifted is not tapping: a moment is enough.
+// With a line he has not seen before they wait until it has stood there for a moment.
+const READY = 0.7, NEW = 1.5, STILL = 1, LIFTED = 0.3;
 
 const LINES = {
   allWet: ['child', 'We were all following you.'],
@@ -1062,10 +1079,11 @@ function lineFor(sim) {
 
 class Ending {
   constructor(view) { this.view = view; this.back = null; this.t = 0; }
-  start(sim) {
+  start(sim, read = []) {
     this.t = 0; this.sim = sim; this.lit = null; this.pressed = null;
     this.back ??= this.paint();
     this.line = lineFor(sim);
+    this.need = read.includes(this.line[1]) ? READY : NEW;
     const n = sim.walkers.length, inside = sim.walkers.filter((w) => w.st === 'home'), outside = sim.walkers.filter((w) => w.st === 'bog');
     const kinds = sim.walkers.map((w) => w.kind).sort((a, b) => SEAT[a] - SEAT[b]);
     this.seats = kinds.map((_, i) => WIN.x + (WIN.w * (i + 0.5)) / n);
@@ -1084,9 +1102,9 @@ class Ending {
   // which way on lies under this point
   way(p, H) { return p.y < H - 268 ? null : p.x < C.W / 2 ? 'again' : 'next'; }
 
-  draw(g, H, dt, quiet) {
+  draw(g, H, dt, quiet, rested) {
     this.t += dt;
-    const t = this.t, ready = t > READY && quiet > STILL;
+    const t = this.t, ready = t > this.need && quiet > (rested ? LIFTED : STILL);
     this.open = this.open && t > READY ? true : ready;
     const to = this.open ? 1 : t > READY ? 0.4 : 0; // seen at once, bright when they can be taken
     this.shown = (this.shown || 0) + (to - (this.shown || 0)) * (1 - Math.exp(-9 * dt));
@@ -1298,6 +1316,8 @@ class Input {
     this.relative = false;
     this.thumb = null; // where it lies, in points
     this.lastTouch = -1e9; // when a finger was last on the glass
+    this.since = -1e9; // when it was put there
+    this.rested = false; // it lay there for a while: that was no tapping
     const opt = { passive: false };
     el.addEventListener('pointerdown', (e) => this.press(e), opt);
     window.addEventListener('pointermove', (e) => this.move(e), opt);
@@ -1313,7 +1333,7 @@ class Input {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.isPrimary) this.down.clear();
     this.down.add(e.pointerId);
-    this.lastTouch = performance.now();
+    this.lastTouch = this.since = performance.now();
     if (this.down.size > 1) { this.stop(); return; } // a second finger: out, until a new touch
     const p = this.place(e.clientX, e.clientY);
     this.id = e.pointerId;
@@ -1346,6 +1366,7 @@ class Input {
   lift(e, meant) {
     this.down.delete(e.pointerId);
     this.lastTouch = performance.now();
+    this.rested = this.lastTouch - this.since > 1000;
     if (e.pointerId === this.id && this.mode) {
       const mode = this.mode, p = this.place(e.clientX, e.clientY);
       if (mode === 'light' && meant) this.aim(p);
@@ -1367,13 +1388,14 @@ return { MARK, Input };
 const $sim_js = (() => {
 // The rules, and nothing of the picture: no DOM, no clock, no chance. The state is plain data, so it can be saved as it is.
 const { C } = $config_js;
-const { DOOR, NIGHTS, POOLS, PUDDLES, TREES, crossesWater, dryWay, inPuddle, poolDistance } = $moor_js;
+const { DOOR, NIGHTS, POOLS, PUDDLES, TREES, crossesWater, dryWay, inPuddle, poolDistance, waterDistance } = $moor_js;
 
 const FREE = new Set(['sit', 'idle', 'walk', 'write']);
 const isFree = (w) => FREE.has(w.st);
 const isDone = (w) => w.st === 'home' || w.st === 'bog';
 
-function newNight(night, opening = false) {
+// `slow`: he has never seen the collector write down a puddle
+function newNight(night, opening = false, slow = false) {
   const n = NIGHTS[night];
   return {
     night, t: 0, over: false, overT: 0, events: [],
@@ -1381,9 +1403,11 @@ function newNight(night, opening = false) {
     // The opening's hints: press, drag, wolf. While `still` is set the world waits for him.
     open: opening ? { step: 'press', still: true, t: 0, idle: 0, fromX: 0, fromY: 0, fresh: false } : null,
     led: false,
+    slow,
+    watch: false, // the child stands and watches the wolf
     noted: [],
     walkers: n.walkers.map(([kind, x, y, st, cue]) => ({
-      kind, x: st === 'hide' && kind !== 'wolf' ? (x < C.W / 2 ? -34 : C.W + 34) : x, y, st, cue, goal: x, v: 0, dx: 0, dy: 1, sees: false, wait: 0, unseen: 99, t: 0, way: null, tree: -1,
+      kind, x: st === 'hide' && kind !== 'wolf' ? (x < C.W / 2 ? -34 : C.W + 34) : x, y, st, cue, goal: x, v: 0, dx: 0, dy: 1, sees: false, wait: 0, unseen: 99, t: 0, way: null, tree: -1, stale: null,
     })),
   };
 }
@@ -1405,6 +1429,7 @@ function step(s, dt, touch) {
   for (const w of s.walkers) {
     if (w.st !== 'hide' || next) continue;
     const o = s.walkers.find((q) => q.kind === w.cue[0]);
+    if (w.cue[2] === 'dark' && !alone && L.on && Math.hypot(L.x - w.x, L.y - w.y) < C.REACH + C.REACH_KEEP) continue;
     if (alone || isDone(o) || (o.y < w.cue[1] && isFree(o) && (s.night || s.led))) next = w;
   }
   if (next) {
@@ -1412,14 +1437,20 @@ function step(s, dt, touch) {
     say(s, next.st, next);
     if (next === wolf && s.open && s.open.step !== 'done') Object.assign(s.open, { step: 'wolf', still: true, t: 0, idle: 0, fromX: L.x, fromY: L.y, fresh: !L.on });
   }
-  if (wolf.st === 'rise' && (wolf.t += dt) >= C.WOLF_RISE) set(wolf, 'idle');
+  if (wolf.st === 'rise' && wolf.t >= C.WOLF_RISE) {
+    set(wolf, 'idle');
+    if (wolf.cue[2] === 'dark' && L.on) wolf.stale = { x: L.x, y: L.y }; // this light was not meant for him
+  }
   if (s.open && s.open.still) { // everybody stands, and nobody forgets the light
     for (const w of s.walkers) w.v = 0;
+    if (wolf.st === 'rise') wolf.t += dt;
     return;
   }
 
   if (isFree(child) && isFree(wolf) && Math.hypot(child.x - wolf.x, child.y - wolf.y) < C.MEET) flee(s, child, wolf);
-  for (const w of s.walkers) walk(s, w, wolf, dt);
+  s.deep = L.on && waterDistance(L.x, L.y) < -C.OVER;
+  s.watch = !!s.open && isFree(child) && ((s.open.step === 'wolf' && s.open.t < C.WATCH) || (s.open.step === 'done' && s.open.t < C.SPLASH_LOOK));
+  for (const w of s.walkers) if (s.watch && w === child) w.v = 0; else walk(s, w, wolf, dt);
 
   if (!s.over && s.walkers.every(isDone)) {
     s.overT += dt;
@@ -1442,7 +1473,7 @@ function guide(s, dt, was) {
     if (Math.hypot(child.x - o.fromX, child.y - o.fromY) > 60 || !isFree(child)) Object.assign(o, { step: 'on', still: false, t: 0 });
   } else if (o.step === 'wolf' && o.still && wolf.st === 'idle') {
     if (!L.on || Math.hypot(L.x - o.fromX, L.y - o.fromY) > 26) o.fresh = true;
-    if (o.fresh && L.on && Math.hypot(L.x - wolf.x, L.y - wolf.y) < C.REACH && crossesWater(wolf.x, wolf.y, L.x, L.y)) o.still = false;
+    if (o.t >= (o.fresh ? C.WOLF_LOOK : C.WOLF_WAIT) && L.on && Math.hypot(L.x - wolf.x, L.y - wolf.y) < C.REACH + C.WOLF_KEEN && crossesWater(wolf.x, wolf.y, L.x, L.y)) Object.assign(o, { still: false, t: 0 });
   }
   if (o.step === 'wolf' && !o.still && !isFree(wolf)) Object.assign(o, { step: 'done', t: 0, idle: 0 });
 }
@@ -1505,7 +1536,9 @@ function walk(s, w, wolf, dt) {
 
   // idle, sit, walk or write: whoever sees the light comes
   const dx = L.x - w.x, dy = L.y - w.y, d = Math.hypot(dx, dy) || 0.001;
-  const sees = L.on && d < C.REACH + (w.sees ? C.REACH_KEEP : 0);
+  if (w.stale && (!L.on || (w.st === 'idle' && w.t > C.CALL_WAIT) || Math.hypot(L.x - w.stale.x, L.y - w.stale.y) > C.CALL)) w.stale = null;
+  const keen = w === wolf && s.open && s.open.step === 'wolf' ? C.WOLF_KEEN : 0;
+  const sees = L.on && !w.stale && d < C.REACH + keen + (w.sees ? C.REACH_KEEP : 0);
   if (sees && !w.sees) {
     w.wait = w.unseen < C.RECENT ? C.NOTICE_AGAIN : C.NOTICE + (w.st === 'sit' ? C.RISE : 0);
     say(s, 'notice', w);
@@ -1514,13 +1547,14 @@ function walk(s, w, wolf, dt) {
   w.unseen = sees ? 0 : w.unseen + dt;
   if (w.st === 'write') {
     w.v = 0;
-    if (w.t >= C.WRITE) set(w, 'idle');
+    if (w.t >= (s.slow ? C.WRITE_FIRST : C.WRITE)) { s.slow = false; set(w, 'idle'); say(s, 'wrote', w); }
     return;
   }
   let want = 0;
+  const stand = s.deep ? 2 : C.STAND; // over the water there is nowhere to stop
   if (sees) {
     if (w.wait > 0) w.wait -= dt;
-    else if (d > C.STAND && !blocked(s, w, d)) want = C.SPEED[w.kind] * Math.min(1, 0.35 + (d - C.STAND) / 45);
+    else if (d > stand && !blocked(s, w, d)) want = C.SPEED[w.kind] * Math.min(1, 0.35 + (d - stand) / 45);
     if (d < 70 && w.kind === 'child') s.led = true;
   }
   const top = C.SPEED[w.kind];
@@ -1589,7 +1623,7 @@ return { isFree, isDone, newNight, step };
 const $view_js = (() => {
 // Draws one picture of the moor. Everything that stands still was painted once; here only what moves is drawn.
 const { C } = $config_js;
-const { POOLS, PUDDLES, STONE, TREES } = $moor_js;
+const { POOLS, PUDDLES, STONE, TREES, inPuddle } = $moor_js;
 const { GLOW, HOUSE, Q, REEDS, fall, live, paintGlow, paintHalo, paintMist, paintMoor, paintReeds, paintTree, smooth, waterPath } = $paint_js;
 const { KY, build, cycle, drawParts, drawShadow, stance } = $puppets_js;
 
@@ -1628,7 +1662,7 @@ class View {
       return v;
     });
     this.flame = { x: 0, y: 0, vx: 0, lean: 0, on: 0, joy: 0 };
-    this.drops = []; this.rings = []; this.crowns = []; this.hats = [];
+    this.drops = []; this.rings = []; this.steps = []; this.crowns = []; this.hats = [];
     if (sim) for (const w of sim.walkers) if (w.st === 'bog') this.float(w.kind, w.x, w.y, true);
   }
   float(kind, x, y, still) {
@@ -1659,15 +1693,17 @@ class View {
       const mx = x - v.x, my = y - v.y, wet = w.st === 'sink' || w.st === 'bog', d = Math.hypot(mx, my / KY);
       v.x = x; v.y = y; v.t += dt;
       const going = w.st === 'walk' || w.st === 'flee' || w.st === 'enter' || w.st === 'come' ? Math.min(1, w.v / (C.SPEED[w.kind] * 0.5)) : 0;
+      const foot = Math.floor(v.phase * 2);
       if (!wet) v.phase += d / cycle(w.kind);
+      if (sim.night === 2 && Math.floor(v.phase * 2) !== foot && PUDDLES.some((q) => inPuddle(q, x, y))) this.steps.push({ x, y, t: 0 }); // he wades through, ankle deep
       v.go = near(v.go, still ? 0 : going, going > v.go ? 26 : 13, dt);
       v.pitch = near(v.pitch, going * (w.kind === 'wolf' ? 0 : w.kind === 'child' ? 0.16 : 0.08), 10, dt);
-      const tox = L.x - x, toy = (L.y - y) / KY, seen = w.sees || (still && L.on && Math.hypot(tox, L.y - y) < C.REACH);
+      const tox = L.x - x, toy = (L.y - y) / KY, seen = w.sees || !!w.stale || (still && L.on && Math.hypot(tox, L.y - y) < C.REACH);
       const wolf = w.kind === 'child' ? sim.walkers.find((o) => o.kind === 'wolf') : null;
       const scare = wolf && (w.st === 'tree' || w.st === 'flee' || ((w.st === 'sit' || w.st === 'idle' || w.st === 'walk') && ['idle', 'walk', 'rise'].includes(wolf.st))) ? 1 - smooth(70, 170, Math.hypot(wolf.x - x, wolf.y - y)) : 0;
       let look = v.yaw;
       if (w.st === 'flee') look = Math.atan2(w.dy / KY, w.dx);
-      else if (scare > 0.55 || (wolf && still && wolf.st !== 'hide')) look = Math.atan2((wolf.y - y) / KY, wolf.x - x);
+      else if (scare > 0.55 || (wolf && (still || sim.watch) && wolf.st !== 'hide')) look = Math.atan2((wolf.y - y) / KY, wolf.x - x);
       else if (seen || (wet && L.on)) look = Math.atan2(toy, tox);
       else if (w.st === 'sit') look = FACE.sit + Math.sin(v.t * 0.5) * 0.35;
       else look = v.yaw + Math.sin(v.t * 0.6 + i) * 0.4;
@@ -1676,7 +1712,7 @@ class View {
       else if (w.st === 'sit' && w.wait > C.RISE * 0.6) face = v.yaw;
       else if (w.st === 'tree' || w.st === 'down') face = 1.2;
       else if (wet) face = L.on ? Math.atan2(toy, tox) : w.kind === 'wolf' ? 0.35 : 1.3;
-      else if (w.st === 'write') face = Math.atan2((PUDDLES[w.puddle].y - y) / KY, PUDDLES[w.puddle].x - x);
+      else if (w.st === 'write') face = 0.45; // side on, so that his book is seen
       else if (seen && w.wait < C.NOTICE * 0.5) face = Math.atan2(toy, tox);
       else if (w.st === 'rise') face = 0.25;
       v.yaw = turn(v.yaw, face, wet ? 3 : w.st === 'flee' ? 16 : 11, dt);
@@ -1716,6 +1752,8 @@ class View {
     this.drops = this.drops.filter((p) => p.h > 0 || p.t < 0);
     for (const q of this.rings) q.t += dt;
     for (const q of this.crowns) q.t += dt;
+    for (const q of this.steps) q.t += dt;
+    this.steps = this.steps.filter((q) => q.t < 0.8);
     this.crowns = this.crowns.filter((q) => q.t < 0.5);
     this.rings = this.rings.filter((q) => q.t < 1.9);
     for (const h of this.hats) h.t += dt;
@@ -1833,6 +1871,8 @@ class View {
       g.strokeStyle = `rgba(${mix(150, 255, l)},${mix(188, 214, l)},${mix(200, 150, l)},${a})`;
       g.beginPath(); g.ellipse(x, y, r, r * 0.5, 0, 0, TAU); g.stroke();
     };
+    g.lineWidth = 1.2;
+    for (const q of this.steps) ring(q.x, q.y, 4 + q.t * 20, 0.9 * (1 - q.t / 0.8));
     if (!this.rings.length && !this.who.some((v) => v.deep > 0.5)) return;
     g.save(); g.clip(this.water); g.lineWidth = 1.3;
     for (const q of this.rings) if (q.t > 0) ring(q.x, q.y, 8 + q.t * 62, 0.75 * (1 - q.t / 1.9));
@@ -1989,7 +2029,7 @@ let H = C.H_MIN, scale = 1, left = 0, top0 = 0;
 
 // ---- what is kept between two visits -----------------------------------------------------------------------------------
 
-const keep = { opened: false, sound: true, buzz: true, relative: false };
+const keep = { opened: false, sound: true, buzz: true, relative: false, noted: false, read: [] }; // read: the last lines he has seen
 let sim = null;
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify({ shape: SHAPE, keep, sim: { ...sim, events: [], light: { ...sim.light, on: false } }, light: { x: input.light.x, y: input.light.y } })); } catch { /* then it is not kept */ }
@@ -1998,7 +2038,8 @@ function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
     if (!d || d.shape !== SHAPE) return null;
-    for (const k of Object.keys(keep)) if (typeof d.keep[k] === 'boolean') keep[k] = d.keep[k];
+    for (const k of Object.keys(keep)) if (typeof keep[k] === 'boolean' && typeof d.keep[k] === 'boolean') keep[k] = d.keep[k];
+    if (Array.isArray(d.keep.read)) keep.read = d.keep.read.filter((x) => typeof x === 'string');
     if (![0, 1, 2].includes(d.sim.night) || d.sim.walkers.some((w) => !Number.isFinite(w.x + w.y))) return null;
     return d;
   } catch { return null; }
@@ -2017,7 +2058,7 @@ const input = new Input(stage, {
 });
 
 function begin(night, opening) {
-  sim = newNight(night, opening);
+  sim = newNight(night, opening, !keep.noted);
   input.light.x = sim.light.x; input.light.y = sim.light.y;
   scene = 'moor'; veil = 1; touched = false; late = 0;
   view.reset(sim); hints.reset(); ending.t = 0;
@@ -2038,10 +2079,11 @@ function buzz(ms) { if (keep.buzz) try { navigator.vibrate && navigator.vibrate(
 function happened(e) {
   view.event(e); sound.event(e);
   if (e.type === 'lit') { touched = true; greeting = false; }
+  if (e.type === 'wrote') keep.noted = true;
   if (e.type === 'splash') buzz(22);
   else if (e.type === 'fright') buzz(12);
   else if (e.type === 'enter') buzz(8);
-  if (e.type === 'over') { scene = 'end'; veil = 1; keep.opened = true; ending.start(sim); dirty = true; }
+  if (e.type === 'over') { scene = 'end'; veil = 1; keep.opened = true; ending.start(sim, keep.read); dirty = true; }
 }
 
 // ---- one picture -------------------------------------------------------------------------------------------------------
@@ -2084,7 +2126,8 @@ function picture(now) {
     hints.draw(g, view, sim, L, dt, { relative: keep.relative, once: !touched && greeting, H });
     if (!touched && greeting) greet(1); else if (touchedFor < 0.6) greet(1 - (touchedFor += dt) / 0.6);
   } else {
-    ending.draw(g, H, dt, input.thumb ? 0 : (now - input.lastTouch) / 1000);
+    ending.draw(g, H, dt, input.thumb ? 0 : (now - input.lastTouch) / 1000, input.rested);
+    if (ending.t > ending.need && !keep.read.includes(ending.line[1])) { keep.read.push(ending.line[1]); dirty = true; }
     if (ending.folk.some((f) => f.in && f.v.kind === 'fiddler')) music = 0.55;
   }
   sound.frame(dt, music);
@@ -2148,7 +2191,7 @@ if (old) {
   sim = old.sim; sim.events = [];
   input.light.x = old.light.x; input.light.y = old.light.y;
   view.reset(sim);
-  if (sim.over) { scene = 'end'; ending.start(sim); }
+  if (sim.over) { scene = 'end'; ending.start(sim, keep.read); }
 } else begin(0, true);
 sim.mid = 1;
 view.moor(false);
