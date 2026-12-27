@@ -1796,7 +1796,9 @@ class Sound {
 const el = document.getElementById('cloth'), page = document.getElementById('pause')
 const keep = { get(k) { try { return JSON.parse(localStorage.getItem('loosethread.' + k)) } catch { return null } }, set(k, v) { try { localStorage.setItem('loosethread.' + k, JSON.stringify(v)) } catch { /* it plays on without */ } } }
 const set = { sound: true, buzz: true, ...keep.get('set') }
-const version = new URLSearchParams(location.search).get('version') === 'b' ? 'b' : 'a'
+// the address decides if it names a version; otherwise, as from the home screen, it is the one he played last
+const version = [new URLSearchParams(location.search).get('version'), keep.get('last')].find((v) => v === 'a' || v === 'b') || 'a'
+keep.set('last', version)
 const pic = new Picture(el), sound = new Sound(set.sound)
 let sim, scale = 1, left = 0, H = 839
 
@@ -1888,7 +1890,7 @@ tap('again', () => { if (!sure) { sure = true; return } const s = new Sim({ H, v
 tap('opening', () => { sim.openAgain(); pic.fillPile(sim); pic.key = ''; pause(false) })
 tap('sound', () => { set.sound = !set.sound; sound.set(set.sound); keep.set('set', set) })
 tap('buzz', () => { set.buzz = !set.buzz; keep.set('set', set); if (set.buzz) navigator.vibrate?.(12) })
-tap('other', () => { save(); const u = new URL(location.href); if (version === 'a') u.searchParams.set('version', 'b'); else u.searchParams.delete('version'); location.replace(u) })
+tap('other', () => { save(); const u = new URL(location.href); u.searchParams.set('version', version === 'a' ? 'b' : 'a'); location.replace(u) })
 
 // ---- rules at a fixed rate, pictures as often as the screen wants them
 let last = 0, rest = 0
