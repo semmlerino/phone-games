@@ -25,6 +25,8 @@ export const GAMES = [
     tap: [286, 320], started: () => window.__thumb.sound.ctx?.state === 'running' },
   { id: 'thread', name: 'Loose Thread', short: 'Loose Thread', from: 'LooseThread', page: 'LooseThread.html', color: '#1c100d', orientation: 'portrait', display: 'fullscreen', line: 'Pull a thread, and an embroidered knight comes undone. Held upright.',
     tap: [206, 600], started: () => window.__game.sound.ctx?.state === 'running' },
+  { id: 'feel', name: 'Fühlen', short: 'Fühlen', from: 'Fuehlen', page: 'Fuehlen.html', color: '#0b0d14', orientation: 'portrait', display: 'fullscreen', line: 'Fence by feel: your blade on theirs, until the lamp goes out. Held upright.',
+    tap: [206, 540], started: () => window.__game.sound === 'running' },
 ]
 export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
 export const tapOf = (g) => g.tap || [450, 200]
