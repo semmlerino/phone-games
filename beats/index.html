@@ -1,0 +1,1460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>Between Beats</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1a080d">
+<style>
+html, body { margin: 0; height: 100%; background: #12060a; overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+canvas { position: fixed; left: 0; top: 0; touch-action: none; display: block; }
+#pause { position: fixed; display: none; flex-direction: column; justify-content: flex-end; box-sizing: border-box; padding: 0 28px 44px; background: linear-gradient(#1c0a10, #2b0f16 60%, #1a080d); color: #f7ecd2; font-family: Georgia, "Noto Serif", serif; touch-action: none; }
+#pause h1 { font-weight: normal; font-size: 30px; margin: 0 0 26px; padding-left: 4px; color: #ffcf8a; }
+#pause div { min-height: 60px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid rgba(255, 207, 138, .22); font-size: 20px; padding: 0 4px; cursor: pointer; }
+#pause div.lit { background: rgba(255, 190, 110, .16); }
+#pause div span { color: #ffcf8a; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="glass"></canvas>
+<section id="pause" aria-label="Pause"></section>
+<script>(() => {
+'use strict';
+const in_constants = (() => {
+// Every number that can be tuned. Checks compare against these, never against copies.
+const C = {
+  W: 412, // the picture is always 412 points wide; its height follows the glass
+  STEP: 1 / 120, // seconds in one step of the rules
+  pulse: {
+    min: 0.3, max: 1.5, // the gap between two beats, in seconds: racing, very slow
+    walk: 0.72, asleep: 1.45,
+    fast: 0.53, slow: 0.86, // at or under fast he races; at or over slow he is calm
+    pair: 1.8, // two taps further apart than this are two single taps
+    fresh: 1.75, // after a pair, a gap so many times longer begins a new pair
+    quicker: 0.62, // and a gap so many times shorter is a new pulse, not an uneven one
+    hush: 1.5, // after a single tap the heart leaves a beat out and listens
+    alone: 0.42, // after this long without a second tap the tap was a single one
+  },
+  look: 1.5, // seconds a new moment is in view before he acts on it
+  wait: 2.6, // and after so many more he acts as he is
+  ready: 1.2, // or this many, if the player has already chosen a pulse on the way here
+  settle: 0.7, // from a new pulse until he acts on it: long enough to see him change
+  read: { base: 0.9, word: 1 / 3 }, // how long a line stays at the least
+  linger: 0.7, // a line that nothing follows stays a little longer
+  reason: 0.55, // from the change in his body to the line that explains it
+  unhurried: 0.64, // in the opening every gap between two touches is meant: up to this it is a quick one, above it a slow one
+  speed: 98, // walking, points a second, at any pulse
+  tired: 13, // seconds of racing on the road before he has to sit down
+  rest: { after: 0.35, pulse: 1.1, ease: 0.4 }, // version a: from when on a touch is a resting thumb, and how slow and how soon the pulse gets under it
+  hold: { slow: 0.035, ease: 0.09, long: 0.45 }, // version b: how slowly the world moves under the thumb
+  end: { rest: 3, quiet: 1, answer: 1.5, longest: 6 },
+};
+return { C };
+})();
+
+const in_paper = (() => {
+// Cut card: pictures that are painted once and moved as they are.
+const { C } = in_constants;
+
+const paper = { k: 2, grain: null, made: 0 };
+
+function canvasOf(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h));
+  // kept pictures live in main memory, so that they survive when the phone drops its graphics memory
+  return [c, c.getContext('2d', { willReadFrequently: true })];
+}
+
+let seed = 7;
+const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const reseed = (n) => { seed = n; };
+
+function grain() {
+  if (paper.grain) return paper.grain;
+  const [c, g] = canvasOf(160, 160), d = g.createImageData(160, 160);
+  reseed(11);
+  for (let i = 0; i < d.data.length; i += 4) { const v = rnd() < 0.5 ? 0 : 255; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = rnd() * 17; }
+  g.putImageData(d, 0, 0);
+  g.lineWidth = 0.6; // a few fibres
+  for (let i = 0; i < 46; i++) { const x = rnd() * 160, y = rnd() * 160, a = rnd() * 7; g.strokeStyle = i % 2 ? 'rgba(255,250,235,.09)' : 'rgba(30,16,20,.08)'; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a) * 6, y + Math.sin(a) * 6, x + Math.cos(a + 0.6) * 12, y + Math.sin(a + 0.6) * 12); g.stroke(); }
+  return (paper.grain = c);
+}
+
+// A picture of w by h points whose point (ox, oy) is where it is pinned. s: how much larger than life it is painted.
+function sprite(w, h, ox, oy, paint, s = 1) {
+  const q = paper.k * s, [c, g] = canvasOf(w * q, h * q);
+  g.scale(q, q); g.translate(ox, oy); g.q = q; g.lineCap = g.lineJoin = 'round';
+  paint(g); paper.made++;
+  return { c, w, h, ox, oy };
+}
+
+function put(g, s, x = 0, y = 0) { g.drawImage(s.c, x - s.ox, y - s.oy, s.w, s.h); }
+
+const P = (d) => new Path2D(d);
+
+// One piece of card: a shadow on what lies behind it, a lit edge above, a dark one below, and the grain of the paper.
+function card(g, path, colour, o = {}) {
+  const { shadow = 0.34, edge = 0.4, drop = 1.6, blur = 3 } = o;
+  if (typeof path === 'string') path = P(path);
+  g.save();
+  if (shadow) { g.shadowColor = `rgba(18,8,18,${shadow})`; g.shadowBlur = blur * g.q; g.shadowOffsetX = drop * 0.5 * g.q; g.shadowOffsetY = drop * g.q; }
+  g.fillStyle = colour; g.fill(path); g.restore();
+  g.save(); g.clip(path);
+  if (o.inside) o.inside(g);
+  g.lineWidth = 1.7;
+  g.translate(0.5, 0.75); g.strokeStyle = `rgba(255,244,214,${edge})`; g.stroke(path);
+  g.translate(-1, -1.6); g.strokeStyle = `rgba(24,8,20,${edge * 0.62})`; g.stroke(path);
+  g.translate(0.5, 0.85);
+  g.fillStyle = g.createPattern(grain(), 'repeat'); g.fill(path);
+  g.restore();
+}
+
+const oval = (x, y, rx, ry = rx, a = 0) => { const p = new Path2D(); p.ellipse(x, y, rx, ry, a, 0, 7); return p; };
+function line(g, d, colour, w = 1.5) { g.strokeStyle = colour; g.lineWidth = w; g.stroke(typeof d === 'string' ? P(d) : d); }
+function pin(g, x, y, r = 1.7) { g.fillStyle = '#5a3d1c'; g.beginPath(); g.arc(x, y + 0.5, r + 0.4, 0, 7); g.fill(); g.fillStyle = '#d9a94e'; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.fillStyle = '#ffe9ae'; g.beginPath(); g.arc(x - 0.5, y - 0.5, r * 0.4, 0, 7); g.fill(); }
+
+// a soft round light
+function glowOf(r, stops) {
+  return sprite(r * 2, r * 2, r, r, (g) => { const f = g.createRadialGradient(0, 0, 0, 0, 0, r); for (const [at, c] of stops) f.addColorStop(at, c); g.fillStyle = f; g.fillRect(-r, -r, r * 2, r * 2); }, 0.5);
+}
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (t) => { t = clamp(t); return t * t * (3 - 2 * t); };
+const TAU = Math.PI * 2, W = C.W;
+return { paper, canvasOf, rnd, reseed, sprite, put, P, card, oval, line, pin, glowOf, clamp, lerp, ease, TAU };
+})();
+
+const in_heart = (() => {
+// The one action. Two taps set the pulse to the time between them; it keeps that pulse until two others change it.
+const { C } = in_constants;
+const Q = C.pulse;
+
+const newHeart = (period = Q.asleep) => ({ t: 0, period, next: 0.6, tap: -9, at: -9, run: [], lone: false, last: -9, hard: false, n: 0, set: -9, taps: 0 });
+const moodOf = (h) => (h.period <= Q.fast ? 'fast' : h.period >= Q.slow ? 'slow' : 'mid');
+const mean = (a) => a.reduce((p, q) => p + q, 0) / a.length;
+
+function beat(h, tapped) { h.last = h.t; h.hard = tapped; h.n++; return { k: 'beat', tapped, n: h.n }; }
+
+// A touch is always a beat, at once. now: the time on the clock of the glass, which runs on while version b holds the world back.
+function press(h, now = h.t) {
+  h.taps++; h.tap = h.t; h.down = now; h.lone = false; h.next = h.t + Math.max(Q.hush, h.period); // one hard beat, and then it listens
+  return beat(h, true);
+}
+// What the touch was, once that is known: half of a pair, which sets the pulse, or a single one. True if it has set the pulse.
+function judge(h) {
+  const gap = h.down - h.at, was = h.run.length ? mean(h.run) : 0; let set = false;
+  if (gap > Q.pair || (was && gap > was * Q.fresh)) h.run = []; // the first of a new pair
+  else { if (was && gap < was * Q.quicker) h.run = []; h.run.push(gap); if (h.run.length > 4) h.run.shift(); set = true; } // uneven taps are evened out
+  h.at = h.down; if (!set) { h.lone = true; return false; }
+  h.period = Math.max(Q.min, Math.min(Q.max, mean(h.run))); h.set = h.t; h.next = Math.max(h.t + 0.02, h.tap + h.period); return true;
+}
+function tap(h, now = h.t) { const b = press(h, now); return judge(h) ? [b, { k: 'set' }] : [b]; } // both at once
+// A thumb that rests: no half of a pair, and under it the pulse grows slower.
+function rest(h, dt) { h.run = []; h.at = -9; h.lone = false; if (h.period < C.rest.pulse) h.period += (C.rest.pulse - h.period) * (1 - Math.exp(-dt / C.rest.ease)); h.next = Math.max(h.t, h.last + h.period); }
+
+function run(h, dt) {
+  h.t += dt; const out = [];
+  if (h.lone && h.t - h.tap >= Q.alone) { h.lone = false; out.push({ k: 'lone' }); }
+  if (h.t >= h.next) { h.next = Math.max(h.next + h.period, h.t + h.period * 0.5); out.push(beat(h, false)); }
+  return out;
+}
+function pace(h, period) { h.period = period; h.run = []; h.next = Math.max(h.t + 0.1, h.last + period); }
+return { newHeart, moodOf, press, judge, tap, rest, run, pace };
+})();
+
+const in_story = (() => {
+// What stands on the road, what he makes of it, and what comes of that. A small table decides; the rest is how it looks.
+const { C } = in_constants;
+
+const AT = {
+  milestone: 98, sleep: 132, hare: 306, snail: 470, stones: [610, 1330, 2150], stream: [860, 1110], bridge: 884, goat: 1020, bridgeCam: 785,
+  shroom: 1205, quarrel: 1638, quarrelCam: 1548, cart: 1836, jost: 1752, veit: 1902, wheel: 1686, puddle: 1746, inn: 2508, innCam: 2382, house: [2492, 2902], door: 2628, table: 2690, roomCam: 2491,
+  noon: [850, 1080], dusk: [1740, 2020], // where the camera is while one part of the day turns into the next
+};
+
+// What he feels is his pulse and what stands before him.
+const FEEL = {
+  blocks: { slow: 'ease', mid: 'courtesy', fast: 'alarm' }, // something is in his way
+  blow: { slow: 'courage', mid: 'care', fast: 'fear' }, // a blow is coming
+  turns: { slow: 'patience', mid: 'duty', fast: 'anger' }, // it turns its back on him
+  down: { slow: 'mercy', mid: 'manners', fast: 'triumph' }, // somebody lies on the ground
+  shouts: { slow: 'ease', mid: 'courtesy', fast: 'alarm' }, // people shout
+  shut: { slow: 'trust', mid: 'manners', fast: 'dread' }, // a door
+  enters: { slow: 'sight', mid: 'manners', fast: 'love' }, // she comes in
+};
+
+const say = (who, text) => (s, k) => k.say(who, text);
+const all = (...fs) => (s, k) => { for (const f of fs) f(s, k); };
+const act = (who, doing) => (s, k) => k.act(who, doing);
+const go = (who, x, dur, o) => (s, k) => k.go(who, x, dur, o);
+const face = (who, f) => (s) => { s.who[who].face = f; };
+const mark = (m) => (s, k) => k.mark(m);
+const sound = (n) => (s) => { s.ev.push({ k: n }); };
+const other = (s) => (s.fell === 'jost' ? 'veit' : 'jost');
+
+// What he says on the road when his pulse changes: he blames what is nearest.
+const ROAD = {
+  1: { slow: 'A snail. No hurry in him.', mid: 'One more job. Then the garden.', fast: 'That cloud is following me.', spot: AT.snail - 60 },
+  2: { slow: 'Mushrooms. How well they stand.', mid: 'A road. And then more road.', fast: 'Those trees are talking about me.', goat: 'That goat is planning something.', spot: AT.shroom - 60 },
+  3: { slow: 'The first star. Punctual, as ever.', mid: 'Not far now, knees.', fast: 'Hooves! No. My own feet.', goat: 'That goat is planning something.', spot: 2170 },
+};
+const ALONE = ['Hm. That was the cheese.', 'A draught, no doubt.', 'Something I ate, probably.'];
+
+// Every place in the story. at: what happens when it begins. cues: [seconds, what]. next: where it goes on. moment: something new
+// stands before him, and the table above says where it goes on. turn: a new pulse in the middle of it takes it somewhere else.
+// In the opening every beat has an answer in his body, each a little further than the one before.
+const unhurried = (s, k) => { const gap = s.heart.down - s.tapped; s.tapped = s.heart.down; if (gap > C.unhurried && gap < 5) { s.slowly = true; k.settle(); } };
+const fond = (s, k) => k.again('anselm', s.who.anselm.doing === 'look' ? 'is.mercy' : 'look');
+const stirs = (s, k) => { s.woken++; s.tapped = s.heart.down; if (s.woken < 5) k.again('anselm', 'wake' + s.woken); }, waves = (s, k) => { s.held5 = (s.held5 || 0) + 1; k.again('anselm', s.held5 % 2 ? 'threat' : 'stand'); };
+const WAKE = { // as soon as he is touched
+  'open.rest': stirs, 'open.stir': stirs, 'open.awake': (s, k) => k.again('anselm', 'look'), 'open.calm': (s, k) => { if (s.nt > 1.6) fond(s, k); }, 'open.other': fond,
+};
+const TAPPED = { // once it is known to have been a tap: a resting thumb never does these
+  'open.awake': unhurried, 'open.up': (s, k) => { if (s.nt > 0.35) waves(s, k); },
+  'open.hold': (s, k) => { unhurried(s, k); if (s.mood === 'fast') waves(s, k); else { s.near5 = (s.near5 || 0) + 1; k.again('anselm', 'stand'); k.go('hare', Math.max(AT.sleep + 100, s.who.hare.x - 22), 0.3, { hops: 1 }); } },
+};
+
+const PLACES = {
+  // the opening ----------------------------------------------------------------------------------------------------------------
+  'open.rest': { still: true, hint: 'touch', until: (s) => s.heart.taps > 0, next: 'open.stir' },
+  'open.stir': { at_once: true, hint: 'quick', hintAt: 1.5, cues: [[0.3, say('anselm', 'Hm. Flies.')]], until: (s, k) => k.quick() || (s.woken >= 5 && k.sure()) || (s.known && s.nt > 7), next: (s, k) => (k.mood() === 'fast' ? 'open.up' : s.woken >= 5 ? 'open.awake' : 'open.go') },
+  // unhurried beats have got him on his feet: the hare comes and sits down before him, and from here on both ways count at once
+  'open.awake': { at_once: true, hint: 'quick', hintAt: 1.7, at: (s, k) => { s.slowly = false; s.who.anselm.face = 1; k.act('anselm', 'stand'); s.who.hare.x = AT.hare + 120; k.go('hare', AT.sleep + 122, 0.8, { hops: 3 }); k.act('hare', 'sit'); }, cues: [[0.35, act('anselm', 'look')]], until: (s, k) => k.quick() || (s.slowly && s.nt > 1.5 && k.alone()) || (s.known && s.nt > 5), next: (s, k) => (k.mood() === 'fast' ? 'open.up' : s.slowly ? 'open.calm' : 'open.go') },
+  'open.up': { hint: 'quick', done: true, cues: [[0, all(act('anselm', 'stand'), sound('draw'), (s, k) => { s.quickly = true; if (s.who.hare.x > 1000) s.who.hare.x = AT.hare; else k.go('hare', AT.hare, 0.3, { hops: 1 }); s.who.hare.face = -1; }, act('hare', 'up'))], [0.45, say('anselm', 'An ambush! By a hare!')]], dur: 1.9, next: (s) => (s.calmed ? 'open.go' : 'open.hold') },
+  'open.hold': { hint: 'slow', hintAt: 0, until: (s, k) => k.calm() || (s.known && s.nt > 5), next: 'open.calm' },
+  'open.calm': { hint: 'slow', done: true, cues: [[0, all((s) => { s.calmed = true; if (s.quickly) s.ev.push({ k: 'sheathe' }); }, act('hare', 'sit'))], [0.5, go('hare', AT.sleep + 62, 1.1, { hops: 3 })], [0.45, say('anselm', 'What an honest face it has.')], [1.3, act('anselm', 'is.mercy')]], dur: 2.6, next: (s) => (s.quickly ? 'open.go' : 'open.other') },
+  'open.other': { at_once: true, hint: 'quick', hintAt: 0, until: (s, k) => k.quick() || (s.nt > 2.2 && k.alone()), next: (s, k) => (k.mood() === 'fast' ? 'open.up' : 'open.go') }, // the finger shows the other way, once, and nobody has to
+  'open.go': { cues: [[0, all(act('anselm', 'stand'), (s) => { s.known = true; s.ev.push({ k: 'known' }); })], [0.1, (s, k) => { if (s.who.hare.x < 800) k.go('hare', AT.sleep + 190, 0.9, { hops: 2 }); }], [1.6, go('hare', 640, 1.8, { hops: 5 })]], dur: 0.3, next: 'road.1' },
+  'road.1': { road: 1, to: AT.bridge, next: 'bridge.stands' },
+
+  // the bridge -----------------------------------------------------------------------------------------------------------------
+  'bridge.stands': { hold: true, at: act('goat', 'chew'), moment: 'blocks', then: { ease: 'bridge.flower', courtesy: 'bridge.near', alarm: 'bridge.draw' } },
+  'bridge.flower': { cues: [[0, go('anselm', AT.bridge + 26, 0.5)], [0.5, act('anselm', 'pick')], [1.0, all(mark('flower'), act('goat', 'stand'))], [1.15, act('anselm', 'smell')], [0.2, say('anselm', 'That goat has a calming face.')], [1.5, all(face('goat', 1), go('goat', AT.stream[1] + 330, 3.6))]], dur: 2.9, next: 'road.2' },
+  'bridge.near': { cues: [[0, go('anselm', AT.bridge + 38, 0.7)], [0.5, act('anselm', 'finger')], [0.2, say('anselm', 'Madam. If you would.')], [1.7, all(act('goat', 'paw'), sound('bleat'))]], dur: 1.9, next: 'bridge.blow' },
+  'bridge.blow': { at: act('anselm', 'stand'), moment: 'blow', then: { courage: 'bridge.brave', care: 'bridge.aside', fear: 'bridge.duck' } },
+  'bridge.draw': { cues: [[0, all(act('anselm', 'threat'), go('anselm', AT.bridge + 22, 0.25), sound('draw'))], [0.2, say('anselm', 'Careful. That goat is armed. Twice.')], [1.5, face('goat', 1)], [1.7, act('goat', 'wag')]], dur: 2.2, next: 'bridge.turned' },
+  'bridge.turned': { moment: 'turns', then: { patience: 'bridge.let', duty: 'bridge.follow', anger: 'bridge.chase' } },
+  'bridge.brave': { cues: [[0, act('anselm', 'brave')], [0.35, all(act('goat', 'charge'), go('goat', AT.bridge + 88, 0.28))], [0.62, all(act('anselm', 'bonk'), act('goat', 'dazed'), sound('clang'))], [0.8, say('anselm', 'Excellent armour. One hardly notices.')], [1.7, act('goat', 'sit')], [2.5, mark('goat')]], dur: 2.8, next: 'road.2' },
+  'bridge.aside': { cues: [[0, act('anselm', 'aside')], [0.25, all(act('goat', 'charge'), go('goat', AT.bridge - 130, 0.75))], [0.55, all(act('anselm', 'soaked'), mark('wet'), sound('splash'), (s) => { s.hole = AT.bridge + 53; })], [1.0, say('anselm', 'Somebody should see to that plank.')], [2.0, all(act('anselm', 'shake'), sound('drip'))]], dur: 3.0, next: 'road.2' },
+  'bridge.duck': { cues: [[0, act('anselm', 'duck')], [0.12, all(act('goat', 'leap'), go('goat', AT.bridge - 120, 0.62, { hop: 118 }), sound('bleat'))], [0.42, mark('flower')], [0.75, act('goat', 'stand')], [0.3, say('anselm', 'I thought I saw a coin.')], [1.9, act('anselm', 'stand')]], dur: 2.6, next: 'road.2' },
+  'bridge.let': { cues: [[0, act('anselm', 'regard')], [0.5, all(act('anselm', 'sheathe'), sound('sheathe'))], [0.2, say('anselm', 'She walks just like my sister.')], [1.2, face('goat', -1)], [1.5, all(act('goat', 'stand'), go('goat', AT.bridge + 88, 0.9))], [2.5, all(mark('goat'), sound('bleat'))]], dur: 2.9, next: 'road.2' },
+  'bridge.follow': { cues: [[0, all(act('anselm', 'sheathe'), sound('sheathe'))], [0.3, all(act('goat', 'stand'), go('goat', AT.stream[1] + 330, 3.6))], [0.5, go('anselm', AT.bridge + 44, 0.45)], [0.95, all(act('anselm', 'soaked'), mark('wet'), sound('splash'), (s) => { s.hole = AT.bridge + 59; })], [1.4, say('anselm', 'Somebody should see to that plank.')], [2.4, all(act('anselm', 'shake'), sound('drip'))]], dur: 3.4, next: 'road.2' },
+  'bridge.chase': { cues: [[0, act('anselm', 'charge')], [0.1, all(act('goat', 'stand'), go('goat', AT.stream[1] + 310, 1.5, { hops: 5 }))], [0.12, go('anselm', AT.bridge + 98, 0.8, { run: true })], [0.95, act('anselm', 'chop')], [1.3, all(sound('clang'), act('anselm', 'tug'))], [1.7, say('anselm', 'That railing started it.')], [2.5, all(act('anselm', 'regard'), mark('bent'), sound('boing'))]], dur: 3.5, next: 'road.2' },
+  'road.2': { road: 2, to: AT.quarrel, next: 'quarrel.shout' },
+
+  // the quarrel ----------------------------------------------------------------------------------------------------------------
+  'quarrel.shout': { cues: [[0, all(act('jost', 'shout'), say('jost', 'You lost the wheel!'))], [2.3, all(act('jost', 'listen'), act('veit', 'shout'), say('veit', 'Twenty years you say that!'))]], dur: 3.6, next: 'quarrel.shouts' },
+  'quarrel.shouts': { at: all(act('jost', 'shout'), act('veit', 'shout')), look: 0.5, wait: 0.3, moment: 'shouts', then: { ease: 'quarrel.wheel', courtesy: 'quarrel.cough', alarm: 'quarrel.leap' } },
+  'quarrel.wheel': { cues: [[0, go('anselm', AT.wheel - 34, 0.45)], [0.4, act('anselm', 'pick')], [0.85, (s, k) => { k.act('anselm', 'show'); s.wheel = 'stands'; s.wheelX = AT.wheel + 2; }], [0.2, say('anselm', 'How quiet it is out here.')], [1.3, all(act('jost', 'stare'), act('veit', 'stare'), face('jost', -1))]], dur: 2.5, next: 'quarrel.plank' },
+  'quarrel.cough': { cues: [[0, go('anselm', AT.quarrel + 14, 0.4)], [0.3, act('anselm', 'finger')], [0.2, say('anselm', 'Gentlemen. One small remark.')], [1.3, all(act('jost', 'stare'), act('veit', 'stare'), face('jost', -1))]], dur: 2.3, next: 'quarrel.plank' },
+  'quarrel.leap': { cues: [[0, all(act('anselm', 'threat'), go('anselm', AT.quarrel + 16, 0.35, { hop: 16 }), sound('draw'))], [0.2, say('anselm', 'Robbers! At least two of them!')], [0.8, all(act('jost', 'stare'), act('veit', 'stare'), face('jost', -1))]], dur: 2.3, next: 'quarrel.plank' },
+  'quarrel.plank': { cues: [[0, all(act('anselm', 'stand'), act('jost', 'raise'), act('veit', 'listen'), go('jost', AT.jost - 12, 0.4))], [0.35, (s, k) => k.say('jost', { ease: 'You put that wheel down!', courtesy: 'You keep out of this!', alarm: 'You put that sword away!' }[s.was] || 'You keep out of this!')]], dur: 1.4, next: 'quarrel.blow' },
+  'quarrel.blow': { at: act('anselm', 'stand'), moment: 'blow', then: { courage: 'quarrel.stand', care: 'quarrel.parry', fear: 'quarrel.duck' } },
+  'quarrel.stand': { cues: [[0, all(act('anselm', 'brave'), (s) => { s.fell = 'jost'; })], [0.35, act('jost', 'swing')], [0.56, all(act('anselm', 'bonk'), (s) => { s.plank = 'half'; s.flies = ['plankHalf', s.t]; }, sound('crack'))], [0.8, all(act('jost', 'baffled'), act('veit', 'stare'))], [0.9, say('anselm', 'Bracing air, this.')], [2.1, all(act('jost', 'down'), go('jost', AT.jost + 26, 0.45), sound('thud'))]], dur: 3.3, next: 'quarrel.down' },
+  'quarrel.parry': { cues: [[0, all(act('anselm', 'parry'), sound('draw'), (s) => { s.fell = 'jost'; s.unbent = !!s.marks.bent; })], [0.5, act('jost', 'swing')], [0.7, all((s, k) => { s.plank = 'away'; s.flies = ['plank', s.t]; k.mark('bent', s.unbent); }, sound('clang'))], [0.95, all(act('jost', 'baffled'), act('veit', 'stare'))], [2.2, all(act('jost', 'down'), go('jost', AT.jost + 26, 0.45), sound('thud'))], [1.1, (s, k) => { k.act('anselm', 'regard'); k.say('anselm', s.unbent ? 'Straight again. How obliging.' : 'My wrist does that by itself.'); }]], dur: 3.4, next: 'quarrel.down' },
+  'quarrel.duck': { cues: [[0, all(act('anselm', 'duck'), (s) => { s.fell = 'veit'; }, act('veit', 'stare'), go('veit', AT.veit - 54, 0.35))], [0.3, act('jost', 'swing')], [0.5, all(face('jost', 1), sound('thud'))], [0.62, all(act('veit', 'down'), go('veit', AT.veit - 6, 0.35, { hop: 12 }))], [0.9, all((s) => { s.plank = 'away'; }, act('jost', 'stare'))], [0.35, say('anselm', 'My boot was undone.')], [2.0, act('anselm', 'stand')]], dur: 2.6, next: 'quarrel.down' },
+  'quarrel.down': { at: (s, k) => { k.act('anselm', 'stand'); k.act(s.fell, 'down'); }, moment: 'down', then: { mercy: 'quarrel.mercy', manners: 'quarrel.wait', triumph: 'quarrel.loom' } },
+  'quarrel.mercy': { cues: [[0, (s, k) => { s.united = false; s.gave = true; k.go('anselm', k.near(s.fell, 84), 0.5); if (s.fell === 'veit') k.go('jost', s.who.jost.x - 26, 0.4); }], [0.45, act('anselm', 'help')], [0.2, (s, k) => k.say('anselm', s.fell === 'jost' ? 'He has my uncle\'s knees.' : 'He has my uncle\'s beard.')], [1.3, (s, k) => { k.act('anselm', 'haul'); k.act(s.fell, 'arm'); s.who[s.fell].face = -1; }], [2.2, (s, k) => { k.act('anselm', 'stand'); k.act(s.fell, 'dust'); }]], dur: 2.9, next: 'quarrel.off' },
+  'quarrel.wait': { cues: [[0, (s, k) => { s.united = false; s.gave = false; k.act('anselm', 'behind'); }], [0.2, say('anselm', 'This road wants sweeping.')], [0.9, (s, k) => { k.act(s.fell, 'dust'); k.act(other(s), 'proud'); }]], dur: 2.5, next: 'quarrel.off' },
+  'quarrel.loom': { turn: { slow: 'quarrel.mercy', from: 0.5, to: 1.9 }, cues: [[0, (s, k) => { k.act('anselm', 'loom'); s.gave = false; k.go('anselm', k.near(s.fell, 122), 0.35); }], [0.1, sound('draw')], [0.2, say('anselm', 'This sun makes one quite fierce.')], [1.95, (s, k) => { const o = other(s); s.united = true; k.act(o, 'shield'); s.who[o].face = -1; k.go(o, s.who[s.fell].x - 40, 0.4); k.go('anselm', k.near(s.fell, 158), 0.5, { back: true }); if (o === 'jost') s.plank = 'away'; }], [2.2, (s, k) => k.say(other(s), 'Leave him! That is MY brother!')], [3.2, (s, k) => k.act(s.fell, 'arm')]], dur: 4.0, next: 'quarrel.off' },
+  // Veit takes the wheel and turns his back; if the brothers have made it up, both of them do
+  'quarrel.off': { cues: [[0, (s, k) => { k.act('anselm', 'stand'); k.go('anselm', s.united ? AT.quarrel + 20 : AT.quarrel + 72, 0.8, { back: true }); s.wheel = 'veit'; s.cam1 = AT.quarrelCam + (s.united ? 36 : 14); k.act('veit', 'carry'); s.who.veit.face = 1; k.go('veit', AT.cart + 70, 0.8); if (s.united) { k.act('jost', 'arm'); s.who.jost.face = 1; k.go('jost', AT.cart - 10, 0.9); } else { k.act('jost', 'sulk'); k.go('jost', AT.quarrel - 30, 0.8); s.who.jost.face = 1; } }], [0.4, (s, k) => k.say('veit', s.united ? 'Come, Jost. He is not well.' : 'Then pull it yourself!')]], dur: 1.7, next: 'quarrel.back' },
+  'quarrel.back': { at: (s, k) => { k.go('veit', AT.cart + 98, 5.4, { hops: 0.001 }); }, moment: 'turns', then: { patience: 'quarrel.sit', duty: 'quarrel.shaft', anger: 'quarrel.thief' } },
+  'quarrel.sit': { cues: [[0, go('anselm', AT.cart - 104, 0.7)], [0.6, act('anselm', 'sit')], [0.4, say('anselm', 'A good firm cart, this.')], [1.5, all(face('veit', -1), act('veit', 'stare'))], [2.4, all(act('veit', 'carry'), go('veit', AT.cart + 58, 0.8))], [3.3, (s, k) => { s.wheel = 'on'; k.act('veit', 'proud'); s.ev.push({ k: 'thud' }); s.end = 'friends'; }], [3.5, all(face('jost', 1), act('jost', 'arm'), go('jost', AT.cart - 6, 0.6))], [3.7, say('veit', 'It was always this wheel.')]], dur: 5.2, next: 'road.3' },
+  'quarrel.shaft': { cues: [[0, all(act('anselm', 'stand'), go('anselm', AT.cart - 112, 0.6), (s, k) => k.go('jost', AT.cart + 6, 0.7))], [0.6, all(act('anselm', 'shaft'), (s) => { s.lift = 1; })], [0.3, say('anselm', 'One lifts it from the knees.')], [1.5, all(mark('wet'), sound('splash'), (s) => { s.splash = s.t; })], [1.9, all(face('jost', -1), act('jost', 'shout'), say('jost', 'He is lifting it wrong!'))], [2.2, all(face('veit', -1), go('veit', AT.cart + 86, 0.4))], [4.1, all(act('jost', 'listen'), face('jost', 1), act('veit', 'shout'), (s) => { s.wheel = 'lies'; s.wheelX = AT.cart + 118; s.end = 'again'; }, say('veit', 'YOU always lift it wrong!'))]], dur: 5.6, next: 'road.3' },
+  'quarrel.thief': { turn: { slow: 'quarrel.sit', from: 0.35, to: 0.75 }, cues: [
+    [0, all(act('anselm', 'after'), (s, k) => k.go('veit', AT.cart + 78, 0.8))], [0.05, go('anselm', AT.cart + 22, 0.85, { run: true })], [0.15, say('anselm', 'Thief! Stop that wheel!')],
+    [0.92, all(act('anselm', 'pull'), act('veit', 'pull'), face('veit', -1), (s) => { s.wheel = 'both'; })], [1.9, all((s) => { s.wheel = 'anselm'; s.hat = s.t; }, act('anselm', 'carry'), go('anselm', AT.cart + 8, 0.2, { back: true }), act('veit', 'stare'), sound('boing'))], [2.45, mark('hat')],
+    [3.0, all(go('anselm', AT.cart + 74, 0.4), face('anselm', -1), go('veit', AT.cart - 24, 0.6), act('jost', 'stare'), (s) => { s.end = 'hiding'; })], [3.6, all(act('anselm', 'slam'), (s) => { s.wheel = 'on'; }, sound('thud'))],
+    [4.4, all(act('jost', 'peek'), act('veit', 'peek'), go('jost', AT.cart - 92, 0.7), go('veit', AT.cart + 2, 0.5))], [4.8, all(act('anselm', 'stand'), face('anselm', 1))], [5.1, say('veit', 'He has my hat.')]], dur: 6.0, next: 'road.3' },
+  'road.3': { road: 3, to: AT.inn, next: 'inn.door' },
+
+  // the inn --------------------------------------------------------------------------------------------------------------------
+  'inn.door': { wait: 1.8, moment: 'shut', then: { trust: 'inn.stroke', manners: 'inn.knock', dread: 'inn.dread' } },
+  'inn.stroke': { cues: [[0, go('anselm', AT.door - 74, 0.7)], [0.6, act('anselm', 'stroke')], [0.3, say('anselm', 'Somebody has oiled this. Lovely.')], [2.0, (s) => { s.door = 1; s.ev.push({ k: 'creak' }); }]], dur: 2.8, next: 'inn.in' },
+  'inn.knock': { cues: [[0, go('anselm', AT.door - 70, 0.7)], [0.7, all(act('anselm', 'knock'), sound('knock'))], [1.5, act('anselm', 'behind')], [1.7, say('hedwig', 'It is never locked, Anselm.')], [2.6, (s) => { s.door = 1; s.ev.push({ k: 'creak' }); }]], dur: 3.4, next: 'inn.in' },
+  'inn.dread': { turn: { slow: 'inn.stroke', from: 0.6, to: 2.0 }, cues: [[0, all(act('anselm', 'dread'), go('anselm', AT.inn - 34, 0.5, { back: true }), sound('draw'))], [0.2, say('anselm', 'That door is looking at me.')], [2.1, all(act('anselm', 'poke'), go('anselm', AT.door - 118, 0.5))], [2.8, (s) => { s.door = 1; s.ev.push({ k: 'creak' }); }]], dur: 3.6, next: 'inn.in' },
+  'inn.in': { cues: [[0, all(act('anselm', 'stand'), go('anselm', AT.door - 10, 0.9), (s) => { s.cam1 = AT.roomCam; })], [0.7, (s) => { s.wall = 1; s.ev.push({ k: 'wall' }); }], [1.0, go('anselm', AT.table - 92, 0.6, { back: true })]], dur: 2.3, next: 'inn.comes' },
+  'inn.comes': { cues: [[0, all(sound('creak'), (s, k) => { s.who.hedwig.x = AT.table + 200; s.who.hedwig.face = -1; k.act('hedwig', 'tray'); k.go('hedwig', AT.table + 98, 1.0); })]], dur: 1.0, next: 'inn.she' },
+  'inn.she': { wait: 1.8, moment: 'enters', then: { sight: 'inn.cups', manners: 'inn.bow', love: 'inn.offer' } },
+  'inn.cups': { cues: [[0, (s) => { s.cups = 1; }], [0.5, act('anselm', 'show')], [0.25, say('anselm', 'Two cups. You expect somebody?')], [2.7, act('hedwig', 'show')], [2.9, say('hedwig', 'You are late. Sit down.')], [3.8, (s, k) => { k.act('anselm', 'sit'); k.go('anselm', AT.table - 66, 0.4); s.jug = 1; }]], dur: 5.6, next: 'inn.sees' },
+  'inn.bow': { cues: [[0, act('anselm', 'bow')], [0.2, say('anselm', 'Good evening. The usual bed, please.')], [1.7, act('anselm', 'stand')], [2.6, all((s) => { s.jug = 1; }, act('hedwig', 'hips'))], [2.8, say('hedwig', 'Thirty years, and still so formal.')]], dur: 5.0, next: 'inn.sees' },
+  'inn.offer': { cues: [[0, act('anselm', 'smitten')], [0.25, say('anselm', 'It is the soup. Strong soup.')], [1.5, (s, k) => { s.gift = k.gift(); k.act('anselm', 'offer'); }], [2.8, all((s) => { s.jug = 1; }, go('hedwig', AT.table + 38, 0.6), act('hedwig', 'feel'))], [3.0, say('hedwig', 'Thirty years, and always the soup.')]], dur: 5.4, next: 'inn.sees' },
+  'inn.sees': { cues: [[0, (s, k) => { const m = s.marks, g = s.gift; k.act('hedwig', 'hips'); k.say('hedwig', g === 'flower' ? 'And a flower. Well, well.' : g === 'bent' ? 'A bent sword. You should not have.' : g === 'hat' ? 'That is Veit\'s hat.' : m.goat ? 'The goat sleeps downstairs.' : m.hat ? 'And why is that Veit\'s hat?' : m.bent ? 'What did you do to that sword?' : m.wet ? 'Boots by the fire, please.' : 'That flower wants water.'); }]], dur: 1.8, next: 'night.dark' },
+
+  // the end --------------------------------------------------------------------------------------------------------------------
+  'night.dark': { cues: [[0, (s) => { s.dark = 1; }], [1.1, (s, k) => { s.night = true; s.dark = 0; k.quiet(); }]], dur: 3.2, next: 'night.lies' },
+  'night.lies': { cues: [[0, say('anselm', 'How quiet it is.')]], dur: 4.2, next: 'night.hears' },
+  'night.hears': { cues: [[0, (s) => { s.bed = 'wakes'; }], [1.4, say('anselm', 'Somebody is knocking.')]], dur: 5.0, next: 'night.finds' },
+  'night.finds': { cues: [[0, (s) => { s.bed = 'looks'; }], [0.9, (s) => { s.bed = 'hand'; }], [2.4, say('anselm', 'Oh. It is in here.')]], dur: 5.4, next: 'night.hand' },
+  'night.hand': { cues: [[0.2, (s) => { s.hand = 1; }], [2.6, (s, k) => k.pat()], [3.5, (s, k) => k.pat()]], dur: 4.4, next: 'night.asks' },
+  'night.asks': { at: (s) => { s.ask = []; s.bed = 'listens'; }, until: (s, k) => { if (!s.answer && !s.ask.length && !s.held && s.nt > 4.6) { s.nt = 0; k.pat(); s.patNext = s.t + 0.9; } if (s.patNext && s.t >= s.patNext) { s.patNext = 0; if (!s.ask?.length) k.pat(); } return s.answer; }, next: 'night.said' }, // it waits for as long as he likes, and now and then he taps again
+  'night.said': { cues: [[0, (s) => { s.bed = 'hand'; }], [0.35, (s, k) => k.say('anselm', { quick: 'At our age? Go to sleep.', once: 'Once is enough. Good night.', slow: 'All day, then. Thank you.', walk: 'Same again tomorrow, then.' }[s.answer])], [2.6, (s) => { s.bed = 'sleeps'; }], [3.4, (s) => { s.hand = 0; }]], dur: 5.2, next: 'night.end' },
+  'night.end': { end: true },
+};
+const LOOK = C.look;
+return { AT, FEEL, ROAD, ALONE, WAKE, TAPPED, PLACES, LOOK };
+})();
+
+const in_sim = (() => {
+// The rules, step by step. No drawing, no sound, no clock of its own: state in, state out, and events for whoever wants to show them.
+const { C } = in_constants;
+const { judge, moodOf, newHeart, pace, press, rest, run } = in_heart;
+const { ALONE, AT, FEEL, PLACES, ROAD, TAPPED, WAKE } = in_story;
+
+const person = (x, face = 1, doing = 'stand') => ({ x, y: 0, px: x, py: 0, face, doing, t: 0, mv: null, moving: 0, run: false });
+const SAVE = 6; // of an older save nothing is kept
+
+function newGame({ known = false, version = 'a' } = {}) {
+  return {
+    save: SAVE, version, known, t: 0, real: 0, since0: 0, resting: false, rested: false, holds: 0, heart: newHeart(), mood: 'slow', since: 0, place: 'open.rest', nt: 0, cue: 0, ev: [],
+    who: { anselm: person(AT.sleep, 1, 'doze'), hare: person(5000, -1, 'sit'), goat: person(AT.goat, -1, 'chew'), jost: person(AT.jost, 1, 'listen'), veit: person(AT.veit, -1, 'listen'), hedwig: person(5000, -1, 'tray') },
+    marks: {}, line: null, lines: [], cam: 0, pcam: 0, cam1: 0, wheel: 'lies', wheelX: AT.wheel, plank: 'held', lift: 0, door: 0, wall: 0, cups: 0, jug: 0, gift: null, hole: 0,
+    fell: null, united: false, end: null, night: false, woken: 0, held5: 0, tapped: -9, slowly: false, quickly: false, calmed: false, near5: 0, dark: 0, bed: 'lies', hand: 0, pats: [], ask: null, answer: null, racing: 0, said: {}, blame: null, alone: 0, aloneAt: -99, jolt: -9, held: false, slow: 1, log: [], hints: 0, tired: 0,
+  };
+}
+
+const words = (text) => text.split(/\s+/).length;
+const readTime = (text) => C.read.base + words(text) * C.read.word;
+
+function kit(s) { // what the places may do
+  const k = {
+    mood: () => s.mood,
+    quick: () => { if (s.mood !== 'fast' && s.heart.run.length && s.heart.period <= C.unhurried) pace(s.heart, 0.5); return s.mood === 'fast'; }, // in the opening what is meant counts
+    settle: () => pace(s.heart, Math.max(s.heart.period, 1.05)), // two touches with a rest between them are slow ones, however long the rest
+    sure: () => !(s.version !== 'b' && s.held && !s.resting), // no touch lies there of which it is not yet known what it is
+    alone: () => k.sure() && s.real - s.heart.at > C.unhurried, // no second touch has followed the last one quickly
+    calm: () => { if (!k.alone()) return false; if (s.mood === 'mid' && s.heart.period >= 0.78 && s.heart.t - s.heart.set < 0.5) pace(s.heart, 0.95); return s.mood === 'slow' || (s.mood === 'mid' && s.near5 >= 5); },
+    act: (who, doing) => { const p = s.who[who]; if (p.doing !== doing) { p.doing = doing; p.t = 0; } },
+    again: (who, doing) => { s.who[who].doing = doing; s.who[who].t = 0; },
+    go: (who, x, dur, o = {}) => { const p = s.who[who]; p.mv = { x0: p.x, x1: x, t: 0, dur, ...o }; p.run = !!o.run; if (!o.back && Math.abs(x - p.x) > 1 && who !== 'anselm' && !(who === 'veit' && s.place === 'quarrel.duck')) p.face = x > p.x ? 1 : -1; },
+    near: (who, d) => s.who[who].x - d,
+    say: (who, text) => { s.lines.push({ who, text }); },
+    mark: (m, off) => { if (off) delete s.marks[m]; else s.marks[m] = true; s.ev.push({ k: 'mark', m }); },
+    gift: () => (s.marks.flower ? 'flower' : s.marks.bent ? 'bent' : s.marks.hat ? 'hat' : s.marks.goat ? 'goat' : 'none'),
+    pat: () => { s.pats.push(s.t); if (s.pats.length > 4) s.pats.shift(); s.ev.push({ k: 'pat' }); },
+    quiet: () => { if (s.mood === 'fast') pace(s.heart, C.pulse.walk); }, // he has lain down
+  };
+  return k;
+}
+
+function enter(s, place) { s.place = place; s.nt = 0; s.cue = 0; s.hints = 0; const p = PLACES[place], k = kit(s); s.setAt = -9; if (p.at) p.at(s, k); s.ev.push({ k: 'place', place }); }
+
+function leave(s) { const p = PLACES[s.place]; enter(s, typeof p.next === 'function' ? p.next(s, kit(s)) : p.next); }
+
+function lines(s, dt) { // one at a time, each for as long as it takes to read it
+  const l = s.line; if (l) { l.t += dt; if (l.t >= l.need && (s.lines.length || l.t >= l.need + C.linger)) s.line = null; }
+  if (!s.line && s.lines.length) { const n = s.lines.shift(); s.line = { ...n, t: 0, need: readTime(n.text) }; s.ev.push({ k: 'line', who: n.who, text: n.text }); }
+}
+const read = (s) => !s.lines.length && (!s.line || s.line.t >= s.line.need);
+
+function road(s, p, dt) {
+  const a = s.who.anselm, r = ROAD[p.road], tell = (m) => { const key = p.road + m; if (s.said[key]) return; s.said[key] = 1; kit(s).say('anselm', m === 'fast' && s.marks.goat && r.goat && !s.said.goat ? ((s.said.goat = 1), r.goat) : r[m]); };
+  if (s.tired) { // he sits down on a stone until his heart is back at walking pace
+    s.tired += dt; if (s.tired > 0.9 && s.mood === 'fast') { pace(s.heart, C.pulse.walk); s.ev.push({ k: 'eased' }); }
+    if (s.tired > 1.2 && !s.said.stone) { s.said.stone = 1; s.fresh = false; kit(s).say('anselm', 'These stones get lower every year.'); }
+    if (s.tired > 3 && read(s)) { s.tired = 0; s.racing = 0; kit(s).act('anselm', 'stand'); } a.moving = 0; return;
+  }
+  const stone = AT.stones[p.road - 1], before = a.x; a.moving = 1; a.x += C.speed * dt; a.run = false;
+  if (a.doing !== 'stand') kit(s).act('anselm', 'stand');
+  if (s.racing > C.tired && before < stone && a.x >= stone) { a.x = stone; s.tired = 0.001; kit(s).act('anselm', 'wipe'); return; }
+  if (s.blame && s.t >= s.blame.at) { const m = s.blame.mood; s.blame = null; if (m === s.mood && read(s)) tell(m); }
+  if (a.x > r.spot && before <= r.spot && !s.line && !s.lines.length && !['slow', 'mid', 'fast'].some((m) => s.said[p.road + m])) tell(s.mood);
+  if (a.x >= p.to) { a.x = p.to; a.moving = 0; s.blame = null; if (read(s)) leave(s); }
+}
+
+function step(s, real = C.STEP) {
+  // version b: under the thumb the world almost stands still, and the heart with it
+  const to = s.version === 'b' && s.held ? C.hold.slow : 1; s.slow += (to - s.slow) * (1 - Math.exp(-real / (to < 1 ? C.hold.ease : 0.05)));
+  const dt = real * s.slow; s.t += dt; s.real += real;
+  if (s.version !== 'b' && s.held) resting(s, dt);
+  for (const e of run(s.heart, dt)) { s.ev.push(e); if (e.k === 'lone') alone(s); }
+  const mood = moodOf(s.heart); if (mood !== s.mood) { s.mood = mood; s.since = 0; s.blame = { mood, at: s.t + C.reason }; s.ev.push({ k: 'mood', mood }); } else s.since += dt;
+  if (!s.night) s.racing = mood === 'fast' ? s.racing + dt : Math.max(0, s.racing - dt * 4);
+  for (const w of Object.values(s.who)) { // everybody who is on the way somewhere
+    w.px = w.x; w.py = w.y; w.t += dt; const m = w.mv; if (w !== s.who.anselm || !PLACES[s.place].road) w.moving = 0;
+    if (!m) continue; m.t += dt; const u = Math.min(1, m.t / m.dur), soft = m.hop || m.hops ? u : u * u * (3 - 2 * u); w.x = m.x0 + (m.x1 - m.x0) * soft; w.moving = m.hop ? 0 : 1;
+    w.y = m.hop ? Math.sin(u * Math.PI) * m.hop : m.hops ? Math.abs(Math.sin(u * Math.PI * m.hops)) * 13 : 0; if (u >= 1) { w.mv = null; w.y = 0; w.moving = 0; w.run = false; }
+  }
+  lines(s, dt);
+  if (s.marks.goat && !s.night) { const g = s.who.goat; if (!g.mv && PLACES[s.place].road && !s.tired) { const x = s.who.anselm.x - 92; g.moving = Math.abs(x - g.x) > 2 ? 1 : 0; if (g.moving) { if (g.doing !== 'stand') kit(s).act('goat', 'stand'); g.face = x > g.x ? 1 : -1; g.x += Math.sign(x - g.x) * Math.min(Math.abs(x - g.x), C.speed * 1.35 * dt); } } else if (!PLACES[s.place].road && g.x > AT.house[0] - 200 && !g.mv && s.wall && g.doing !== 'chew') { kit(s).act('goat', 'chew'); } }
+  const p = PLACES[s.place], k = kit(s); s.nt += dt;
+  if (p.road) { s.cam1 = s.who.anselm.x - (s.marks.goat ? 158 : 128); road(s, p, dt); }
+  else {
+    while (p.cues && s.cue < s.order(p).length && s.order(p)[s.cue][0] <= s.nt) s.order(p)[s.cue++][1](s, k);
+    if (p.turn && s.nt > p.turn.from && s.nt < p.turn.to && p.turn[s.mood] && s.since > 0.25 && s.setAt > p.turn.from - 0.3) { s.log.push([s.place, s.mood, 'turn']); s.lines.length = 0; enter(s, p.turn[s.mood]); }
+    else if (p.moment) moment(s, p);
+    else if (!p.end && s.nt >= (p.dur || 0) && (!p.until || p.until(s, k)) && (p.at_once || read(s))) leave(s); // at_once: his body does not wait until the last line has been read; the next line does
+  }
+  if (s.place === 'bridge.stands') s.cam1 = AT.bridgeCam; if (s.place === 'quarrel.shout') s.cam1 = AT.quarrelCam; if (s.place === 'inn.door') s.cam1 = AT.innCam;
+  s.pcam = s.cam; const road1 = !!PLACES[s.place].road; s.camV = (s.camV || 0); { const w = road1 ? 5.5 : 4, x = s.cam - s.cam1, e = Math.exp(-w * dt), q = (s.camV + w * x) * dt; s.cam = s.cam1 + (x + q) * e; s.camV = (s.camV - w * q) * e; }
+  if (s.ask && !s.answer) answer(s);
+}
+
+function moment(s, p) { // something new stands before him: time to see it, and then he acts on what he feels
+  const look = p.look || C.look; if (s.nt < look) return;
+  if (s.version === 'b' && !s.known && p.hold && !s.holds && s.nt < 14) { s.setAt = Math.min(s.setAt, s.nt); return; } // the one new thing of version b waits until it has been done
+  const last = look + (p.wait || (s.fresh ? C.ready : C.wait)), set = s.setAt >= 0, amid = !set && s.heart.t - s.heart.tap < C.pulse.pair && s.nt < last + C.pulse.pair; // amid: one tap has fallen, and the second may be on its way
+  if (amid) return; // set: his pulse has been set since this began
+  if (s.nt >= last || (set && s.nt - s.setAt >= C.settle)) { const f = FEEL[p.moment][s.mood]; s.log.push([s.place, s.mood, f]); s.ev.push({ k: 'feel', f }); s.blame = null; s.fresh = false; s.was = f; enter(s, p.then[f]); }
+}
+
+function alone(s) { // a single tap: one hard beat, and a hand on his chest
+  s.jolt = s.t; const p = PLACES[s.place];
+  if (p.road && !s.tired && s.t - s.aloneAt > 14 && s.alone < ALONE.length && !s.line && !s.lines.length) { s.aloneAt = s.t; kit(s).say('anselm', ALONE[s.alone++]); }
+}
+
+function answer(s) { const a = s.ask; if (!a.length) return; const now = s.real; if (s.held || now - a.at(-1) < C.end.answer && now - a[0] < C.end.longest) return; const g = (a.at(-1) - a[0]) / Math.max(1, a.length - 1); s.answer = a.length === 1 ? 'once' : g <= C.pulse.fast ? 'quick' : g >= C.pulse.slow ? 'slow' : 'walk'; s.ask = null; s.log.push(['night.asks', s.answer, 'answer']); }
+
+function pressed(s) { // the beat itself: it is heard and seen as soon as he is touched
+  s.ev.push(press(s.heart, s.real)); s.jolt = -9; if (s.ask) s.ask.push(s.real);
+}
+function tapped(s) { // and what it meant
+  if (judge(s.heart)) { s.ev.push({ k: 'set' }); s.setAt = s.nt; s.fresh = true; }
+  if (!TAPPED[s.place] && !WAKE[s.place]) return;
+  const mood = moodOf(s.heart), was = s.mood; if (s.place !== 'open.hold' || mood !== 'fast' || was === 'fast') { s.mood = mood; if (mood !== was) { s.since = 0; s.ev.push({ k: 'mood', mood }); } }
+  if ((mood !== 'fast' || /hold|up/.test(s.place)) && TAPPED[s.place]) TAPPED[s.place](s, kit(s));
+}
+const wakes = (s, mood) => { if (WAKE[s.place] && mood !== 'fast') WAKE[s.place](s, kit(s)); };
+function resting(s, dt) { // version a: a thumb that lies on the heart slows it. No beat, no pair, and nothing that could provoke him
+  if (!s.resting) { if (s.real - s.since0 < C.rest.after) return; s.resting = true; s.rested = false; s.slowly = true; }
+  rest(s.heart, dt); if (!s.rested && s.heart.period >= C.pulse.slow) { s.rested = true; s.setAt = s.nt; s.fresh = true; if (/^open/.test(s.place) && s.who.anselm.doing === 'threat') kit(s).act('anselm', 'stand'); } // he is calm: that counts like two slow taps
+}
+// The thumb. In the first version a touch is a beat, and what lies longer calms him; in the second it holds the beat back, and the beat falls when it lifts.
+function touch(s) { s.held = true; s.resting = false; s.since0 = s.real; if (s.version === 'b') { s.ev.push({ k: 'hold' }); return; } pressed(s); wakes(s, s.mood); }
+function lift(s) {
+  if (!s.held) return; s.held = false;
+  if (s.version !== 'b') { if (!s.resting) tapped(s); else if (!s.rested) { s.setAt = s.nt; s.fresh = true; } s.resting = false; return; }
+  const long = s.real - s.since0 > C.hold.long; if (long) { s.heart.run = []; s.heart.at = -9; s.holds++; } // a beat held back is one beat, not half of a pair
+  const place = s.place; pressed(s); tapped(s); if (s.place === place) wakes(s, moodOf(s.heart)); if (long) s.heart.at = -9;
+}
+function cancel(s) { if (s.held && s.version !== 'b' && !s.resting) { s.heart.run = []; s.heart.at = -9; } s.held = s.resting = false; } // taken away: nothing was meant by it
+
+const orders = new Map();
+function revive(s) { // cues in the order in which they happen; not part of what is saved
+  Object.defineProperty(s, 'order', { enumerable: false, configurable: true, value: (p) => { if (!orders.has(p)) orders.set(p, [...p.cues].sort((a, b) => a[0] - b[0])); return orders.get(p); } }); return s;
+}
+const start = (o) => revive(newGame(o));
+const save = (s) => JSON.stringify({ ...s, ev: [], held: false, resting: false, slow: 1 });
+function load(text) { try { const s = JSON.parse(text); return s && s.save === SAVE && PLACES[s.place] ? revive(s) : null; } catch { return null; } }
+return { SAVE, newGame, readTime, enter, step, touch, lift, cancel, orders, revive, start, save, load };
+})();
+
+const in_poses = (() => {
+// How a body stands. A pose is a handful of numbers; every number runs after its aim on a spring, so that any pose flows into any other.
+const { clamp, lerp, ease, TAU } = in_paper;
+
+const BASE = { hx: 0, hy: 91, lean: 0.02, sh: 0, head: 0, nx: 6, ny: 58, fx: 6, fy: 57, nfx: -9, nfy: 0, nfp: 0, ffx: 12, ffy: 0, ffp: 0, sa: -0.5, draw: 0, free: 0, hilt: 0, eye: 0.86, brow: 0, frown: 0, mouth: 0, tache: 0, smile: 0, gx: 0.45, gy: 0, flush: 0, breath: 0, cape: 0, sway: 0 };
+const KEYS = Object.keys(BASE);
+const HIPS = { anselm: 91, jost: 97, veit: 71, hedwig: 82 };
+
+// The three ways to be. Nothing but the way he stands tells the pulse.
+const STANCE = {
+  slow: { hy: 92, lean: -0.1, sh: 5, head: 0.16, nx: -13, ny: 47, fx: -6, fy: 48, eye: 0.52, brow: 0.3, frown: -0.7, tache: 0.4, smile: 1, gx: 0.3, gy: 0.3, nfx: -5, ffx: 13, ffp: 0 },
+  mid: { lean: 0.03, eye: 0.88 },
+  fast: { hy: 82, lean: 0.17, sh: -8, head: -0.1, fx: 40, fy: 15, eye: 1.3, brow: 1, frown: 0.75, tache: 0.75, gx: 0.85, gy: -0.05, flush: 1, hilt: 1, draw: 0.62, nfx: -21, ffx: 22, nfy: 0, nfp: 0.62, ffp: 0.42, cape: 0.16 },
+};
+
+const wave = (t, f, a = 1) => Math.sin(t * f) * a;
+// What he can be doing. t: seconds since he began, mood, and p: the stance it starts from. Returns what is different from the stance.
+const DO = {
+  stand: (t, m) => (m === 'fast' ? { hy: 82 + wave(t, 17, 1.6), sh: -8 + wave(t, 17, 1.1), fx: 40 + wave(t, 13, 2), gx: 0.85 } : m === 'slow' ? { breath: 0.4 + wave(t, 1.7, 0.4), gx: 0.3 + wave(t, 0.7, 0.4) } : { breath: wave(t, 2.2, 0.3) }),
+  doze: (t) => ({ hy: 15, hx: 0, lean: -0.3 + wave(t, 1.3, 0.012), head: 0.58 + wave(t, 1.3, 0.03), nx: 34, ny: 44, fx: 30, fy: 46, nfx: 70, ffx: 62, nfy: 0, ffy: 0, nfp: -0.75, ffp: -0.62, eye: 0, brow: 0, frown: -0.4, mouth: 0.12 + Math.max(0, wave(t, 1.3, 0.14)), smile: 0, tache: wave(t, 1.3, 0.1), sh: 5 }),
+  stir: (t) => ({ hy: 15, lean: -0.2, head: 0.1, nx: 34, ny: 40, fx: 30, fy: 42, nfx: 70, ffx: 62, nfp: -0.75, ffp: -0.62, eye: t < 0.9 ? 0.55 : 0.3, brow: 0.7, frown: -0.2, mouth: 0.1, tache: 0.3, gx: 0.2, sh: -2 }),
+  threat: (t, m) => (m === 'fast' ? { free: 1, draw: 1, hilt: 1, sa: -0.5 + wave(t, 11, 0.05), nx: 42, ny: 4, fx: -18, fy: 28, lean: 0.24, hx: 5, ffx: 34, nfx: -26, mouth: t < 1 ? 0.6 : 0 } : { free: 1, draw: 1, hilt: 1, sa: 0.7, nx: 20, ny: 46 }),
+  // waking up, one beat after the other: a foot, a hand at the fly, one eye, sitting up
+  wake1: (t) => { const u = Math.max(0, 1 - t / 0.75), k = Math.sin(Math.min(1, t / 0.75) * Math.PI); return { ...DO.doze(t), ffy: 36 * k, ffx: 66 + 6 * k, nfy: 10 * k, head: 0.5 - 0.2 * k, mouth: 0.45 * u + 0.1, tache: 0.8 * u, sh: 2 - 8 * u, frown: 0.4 }; },
+  wake2: (t) => ({ ...DO.doze(t), lean: -0.24, head: 0.3, eye: 0, frown: 0.9, mouth: 0.05, tache: 0.5 + wave(t, 26, 0.4), ...(t < 1.1 ? { nx: 40 + wave(t, 19, 16), ny: -26 + wave(t, 19, 7), sh: -4 } : { nx: 26, ny: 46 }) }),
+  wake3: (t) => ({ ...DO.doze(t), hy: 17, lean: -0.16, head: -0.04, eye: 1.25, brow: 1, frown: -0.2, mouth: 0.12, tache: 0.4, nx: 20, ny: 52, gx: t < 0.8 ? 0.9 : -0.5, gy: 0, sh: -3, ffx: 56 }),
+  wake4: (t) => ({ hy: 24, lean: 0.14, head: -0.08, nx: 34, ny: 40, fx: -16, fy: 56, nfx: 46, ffx: 58, nfp: 0, ffp: -0.35, eye: 1.05, brow: 0.8, frown: -0.3, mouth: t < 0.7 ? 0.5 : 0.05, tache: 0.5, gx: Math.cos(t * 2.4), sh: -2 }),
+  look: (t) => ({ lean: 0.1 + 0.1 * Math.exp(-t * 4), head: 0.24, gx: 0.8, gy: 0.8, eye: 1.05, brow: 0.7, frown: -0.3, nx: 4, ny: 57, fx: 14, fy: 54, hilt: 0, draw: 0 }),
+  half: () => ({ hilt: 1, draw: 0.62 }),
+  sheathe: () => ({ hilt: 1, draw: 0, free: 0, smile: 0.8, flush: 0 }),
+  duck: (t) => ({ hy: 32, hx: -6, lean: 0.86, head: 0.34, nx: 24, ny: -22, fx: 34, fy: -14, nfx: -26, ffx: 22, nfp: 0.8, ffp: 0, eye: t < 0.35 ? 1.4 : 0, brow: 0.5, frown: 1, mouth: 0.2, sh: -10, hilt: 0, draw: 0, free: 0 }),
+  brave: () => ({ hy: 94, lean: -0.13, sh: 2, head: 0.03, nx: -4, ny: 44, fx: 12, fy: 44, eye: 0.72, brow: 0.2, frown: -0.2, smile: 0.7, nfx: -13, ffx: 13, gx: 0.9, gy: 0.1, hilt: 0, draw: 0, free: 0 }),
+  bonk: (t) => ({ hy: 92 - 6 * Math.exp(-t * 5), lean: -0.13 - 0.22 * Math.exp(-t * 6), nx: -4, ny: 44, fx: 12, fy: 44, eye: 0.72, smile: 0.8, nfx: -13, ffx: 13, gx: 0.8, gy: 0.7, head: 0.16 }),
+  aside: () => ({ lean: -0.3, hx: -8, nx: -34, ny: 6, fx: 38, fy: -8, eye: 1.25, brow: 0.9, mouth: 0.4, nfx: -20, ffx: 12, ffy: 0, ffp: 0.1 }),
+  soaked: (t) => ({ hy: 66, lean: 0.2, hx: 2, nx: -30, ny: 8, fx: 40, fy: 6, eye: 1.2, brow: 0.8, frown: -0.6, mouth: t < 0.7 ? 0.7 : 0.1, nfx: -30, ffx: 15, ffy: -34, ffp: 0.5, gy: 0.9, gx: 0.5 }),
+  shake: (t) => ({ lean: -0.12, nx: -16, ny: 40, fx: 30, fy: 22, ffx: 30 + wave(t, 19, 4), ffy: 18 + wave(t, 19, 3), ffp: -0.2, gy: 0.9, eye: 0.7, frown: 0.5 }),
+  after: (t) => ({ lean: 0.42, nx: 40, ny: 6, fx: 52, fy: 0, mouth: 0.7, eye: 1.3, frown: 1, hilt: 0, draw: 0, free: 0 }),
+  charge: (t) => ({ free: 1, draw: 1, hilt: 1, sa: -1.1 + wave(t, 9, 0.08), nx: 30, ny: -22, fx: 48, fy: 4, lean: 0.4, mouth: 0.7, eye: 1.3, frown: 1 }),
+  chop: (t) => ({ free: 1, draw: 1, hilt: 1, sa: t < 0.34 ? -2.1 : 1.15, nx: t < 0.34 ? 6 : 44, ny: t < 0.34 ? -34 : 34, fx: t < 0.34 ? 22 : 46, fy: t < 0.34 ? -30 : 32, lean: t < 0.34 ? -0.12 : 0.55, hy: t < 0.34 ? 84 : 68, ffx: 34, nfx: -24, mouth: 0.8, frown: 1 }),
+  tug: (t) => ({ free: 1, draw: 1, hilt: 1, sa: 1.15, nx: 44, ny: 36, fx: 46, fy: 34, lean: 0.2 + wave(t, 12, 0.16), hy: 66, ffx: 34, nfx: -30, eye: 0.7, frown: 1, mouth: 0.2, flush: 1 }),
+  regard: (t) => ({ free: 1, draw: 1, hilt: 1, sa: -0.95, nx: 56, ny: 42, fx: 14, fy: 52, eye: 1, brow: 0.8, frown: -0.6, gx: 0.9, gy: -0.3, lean: -0.04, hy: 91 }),
+  parry: (t) => ({ free: 1, draw: 1, hilt: 1, sa: -0.25, nx: 26, ny: -32, fx: 52, fy: -22, lean: -0.1, hy: 74, eye: 1.05, frown: 0.7, nfx: -24, ffx: 20, mouth: 0.15 }),
+  bow: (t) => ({ lean: 0.55, hx: -12, head: 0.1, nx: 22, ny: 24, fx: -26, fy: 34, eye: 0.35, smile: 0.7, nfx: -16, ffx: 14 }),
+  greet: (t) => ({ lean: 0.1, nx: 8, ny: 56, fx: 44, fy: 22 + wave(t, 3, 3), eye: 0.8, smile: 0.9, head: 0.08 }),
+  finger: (t) => ({ lean: 0.05, fx: 49, fy: -6 + wave(t, 5, 5), nx: 0, ny: 54, eye: 0.7, brow: 0.6, mouth: Math.max(0, wave(t, 11, 0.4)), frown: 0 }),
+  pick: (t) => ({ lean: 0.98, hx: -14, hy: 60, nx: 26, ny: 58, fx: 20, fy: 50, head: 0.1, eye: 0.7, smile: 0.9, nfx: -18, ffx: 16, gy: 0.9 }),
+  smell: (t) => ({ lean: -0.03, nx: 27, ny: 0, fx: 8, fy: 52, eye: 0.12, smile: 1, head: 0.12 + wave(t, 2, 0.02), brow: 0.4 }),
+  chest: (t) => ({ nx: 17, ny: 26, sh: -5, eye: 1.15, brow: 0.8, frown: -0.5, gx: 0.2, gy: 0.75, mouth: 0.22, head: 0.12, lean: -0.05, hilt: 0 }),
+  loom: (t) => ({ free: 1, draw: 1, hilt: 1, sa: 0.72, nx: 44, ny: 14, fx: -16, fy: 20, lean: 0.36, hx: 6, hy: 80, ffx: 34, nfx: -22, frown: 1, gy: 0.75, mouth: t < 1.2 ? 0.6 : 0.05 }),
+  help: (t) => ({ lean: 0.52, hx: -8, hy: 74, nx: 44, ny: 38, fx: 6, fy: 46, smile: 0.9, gy: 0.8, eye: 0.75, nfx: -20, ffx: 16, brow: 0.3, frown: -0.6 }),
+  haul: (t) => ({ lean: -0.16, hy: 80, nx: 44, ny: 20, fx: -8, fy: 44, smile: 0.7, nfx: -24, ffx: 16 }),
+  behind: () => ({ nx: -14, ny: 48, fx: -8, fy: 48, lean: -0.05, brow: 0.5, gy: 0.4 }),
+  sit: (t) => ({ hy: 43, hx: -4, lean: -0.03, nx: 32, ny: 41, fx: 34, fy: 40, nfx: 30, ffx: 39, nfp: 0, ffp: 0, eye: 0.6, smile: 0.7, gx: 0.6, gy: -0.1 }),
+  wipe: (t) => ({ hy: 43, hx: -4, lean: 0.12, nx: 27 + wave(t, 6, 6), ny: -34, fx: 34, fy: 40, nfx: 30, ffx: 39, nfp: 0, ffp: 0, eye: 0.2, mouth: 0.35, flush: Math.max(0, 1 - t / 2.4), sh: -1, hilt: 0, draw: 0, free: 0, brow: 0.6, frown: -0.6 }),
+  carry: (t) => ({ nx: 34, ny: 38, fx: 38, fy: 36, lean: -0.1, hilt: 0, draw: 0, free: 0 }),
+  slam: (t) => ({ nx: 46, ny: 34, fx: 48, fy: 30, lean: 0.4, hy: 72, hilt: 0, draw: 0, free: 0, frown: 1, mouth: 0.6, ffx: 28 }),
+  shaft: (t) => ({ nx: 30, ny: 46, fx: 36, fy: 44, lean: 0.34 + wave(t, 5, 0.05), hy: 68 + wave(t, 5, 3), hx: -8, ffx: 24, nfx: -26, flush: 0.35, frown: 0.5, eye: 0.6, mouth: 0.15, hilt: 0 }),
+  dread: (t) => ({ lean: -0.26, hx: -10, nx: 0, ny: 0, hilt: 1, draw: 0.5, fx: 40, fy: -2 + wave(t, 21, 2), eye: 1.45, brow: 1, frown: -0.7, mouth: 0.35, nfx: -30, ffx: 6, head: 0.05 }),
+  poke: (t) => ({ free: 1, draw: 1, hilt: 1, sa: 0.02, nx: 58, ny: 14, fx: -14, fy: 14, lean: 0.2, hx: -14, head: -0.35, eye: t < 0.8 ? 0 : 1.3, brow: 0.7, frown: -0.6, nfx: -30, ffx: 20, mouth: 0.2 }),
+  knock: (t) => ({ fx: 47 + Math.max(0, Math.sin(t * 13)) * 7, fy: -2, nx: 4, ny: 57, lean: 0.06, eye: 0.85 }),
+  stroke: (t) => ({ fx: 52, fy: 8 + wave(t, 2.6, 12), nx: 2, ny: 56, lean: 0.12, eye: 0.6, smile: 0.9, head: 0.06, gx: 0.9 }),
+  smitten: (t) => ({ hy: 95 + wave(t, 15, 0.8), lean: -0.09, sh: -10, nx: 0, ny: 63, fx: 9, fy: 62, eye: 1.4, brow: 1, frown: -0.8, flush: 1, mouth: 0.42, tache: 1, nfx: -4, ffx: 6, nfp: 0, ffp: 0, hilt: 0, draw: 0, free: 0, gx: 0.95, gy: 0 }),
+  offer: (t) => ({ hy: 92, lean: 0.14, sh: -7, nx: 53, ny: 21 + wave(t, 19, 1.2), fx: 10, fy: 60, eye: 1.35, brow: 1, frown: -0.8, flush: 1, mouth: 0.2, tache: 0.9, hilt: 0, nfx: -8, ffx: 10, nfp: 0, ffp: 0, gx: 0.95 }),
+  // while something stands before him: what he feels about it, seen before he does anything
+  'is.fear': (t) => ({ hy: 68 + wave(t, 23, 1), hx: -10, lean: -0.26, head: 0.1, sh: -12, nx: 34, ny: -16 + wave(t, 23, 1.6), fx: 42, fy: -24 + wave(t, 21, 1.6), eye: 1.5, brow: 1.1, frown: -0.9, mouth: 0.4, flush: 0.12, hilt: 0, draw: 0, tache: 0.9, gx: 0.9, nfx: -26, ffx: 8, nfp: 0.3, ffp: 0 }),
+  'is.courage': (t) => ({ hy: 95, lean: -0.1, sh: 1, head: -0.02, nx: -5, ny: 43, fx: 13, fy: 43, eye: 0.8, brow: 0.35, frown: 0.25, smile: 0.4, gx: 0.95, gy: 0.2, nfx: -17, ffx: 17, tache: 0.45 }),
+  'is.anger': (t) => ({ hy: 80, hx: 6, lean: 0.36, head: -0.2, sh: -5, nx: 16, ny: 40, fx: 40, fy: -30 + wave(t, 15, 6), eye: 1, brow: -0.3, frown: 1.3, mouth: 0.55, flush: 1, hilt: 0, draw: 0, gx: 1, ffx: 34, nfx: -26, nfp: 0.6, ffp: 0 }),
+  'is.patience': (t) => ({ head: 0.18, nx: -15, ny: 46, fx: -8, fy: 47, eye: 0.55, gx: 0.6 }),
+  'is.mercy': (t) => ({ lean: 0.26 + wave(t, 2.4, 0.04), hy: 88, head: 0.2, nx: 6, ny: 54, fx: 42 + wave(t, 2.4, 6), fy: 40, eye: 0.8, brow: 0.6, frown: -1, smile: 0.8, gx: 0.7, gy: 0.9 }),
+  'is.triumph': () => ({ hy: 90, lean: -0.08, head: -0.08, draw: 0.62, hilt: 1, fx: 6, fy: 38, eye: 0.85, brow: 0.5, frown: 1.1, smile: 0.6, gy: 1, gx: 0.7, flush: 0.8, ffx: 30, nfx: -16, ffp: 0, nfp: 0 }),
+  'is.dread': (t) => ({ hy: 76, hx: -12, lean: -0.3, head: 0.06, sh: -10, hilt: 1, draw: 0.25, fx: 42, fy: -6 + wave(t, 23, 2), eye: 1.5, brow: 1.1, frown: -0.9, mouth: 0.35, flush: 0.1, nfx: -30, ffx: 4, nfp: 0.2, ffp: 0, tache: 0.9 }),
+  'is.trust': (t) => ({ lean: 0.12, head: 0.2, nx: 4, ny: 56, fx: 34, fy: 26 + wave(t, 2, 2), eye: 0.62, gx: 0.95, gy: 0.4, smile: 1 }),
+  'is.love': (t) => ({ hy: 95 + wave(t, 15, 0.8), lean: -0.07, sh: -11, head: -0.04, nx: 26, ny: 34 + wave(t, 11, 2), fx: 24, fy: 34 - wave(t, 11, 2), eye: 1.35, brow: 1.1, frown: -1, flush: 1, mouth: 0.3, tache: 1, smile: 1, nfx: -4, ffx: 6, nfp: 0, ffp: 0, hilt: 0, draw: 0, gx: 0.95, gy: 0 }),
+  'is.sight': (t) => ({ lean: 0.08 + wave(t, 2, 0.02), head: 0.24, nx: 2, ny: 56, fx: 36, fy: 34 + wave(t, 4.2, 5), eye: 0.75, brow: 0.6, gx: 0.45 + 0.5 * Math.sign(wave(t, 3)), gy: 1, smile: 0.9 }),
+  // the others
+  shout: (t) => ({ lean: 0.2, mouth: 0.35 + Math.abs(wave(t, 10, 0.55)), fx: 44 + wave(t, 10, 5), fy: 8 + wave(t, 10, 6), nx: 26, ny: 30 + wave(t, 7, 6), frown: 1, eye: 1.05, brow: 0.1, sh: -4, smile: 0 }),
+  sulk: () => ({ nx: 26, ny: 30, fx: 22, fy: 33, lean: -0.1, head: -0.14, frown: 0.9, eye: 0.6, smile: -0.8, gx: -0.7 }),
+  listen: () => ({ lean: 0.04, frown: 0.6, smile: -0.7, eye: 0.9, nx: -8, ny: 46, fx: 8, fy: 48 }),
+  stare: () => ({ lean: -0.1, eye: 1.25, brow: 0.9, mouth: 0.35, nx: 2, ny: 58 }),
+  raise: (t) => ({ nx: -18 + wave(t, 6, 2), ny: -61 + wave(t, 6, 2), fx: -2 + wave(t, 6, 2), fy: -62, lean: -0.1, hx: 4, gx: 1, gy: 0.2, head: 0.1, frown: 1, eye: 1.05, mouth: 0.45, sh: -6, nfx: -24, ffx: 22, smile: -0.5 }),
+  baffled: (t) => ({ nx: 30, ny: 24, fx: 14, fy: 50, lean: 0.04, head: 0.3, gx: 0.8, gy: 0.9, eye: 1.3, brow: 1, frown: -0.8, mouth: 0.3 }),
+  pull: (t) => ({ nx: 48, ny: 26 + wave(t, 16, 5), fx: 50, fy: 34 + wave(t, 16, 5), lean: -0.16 + wave(t, 16, 0.06), hx: -8, hy: 84, nfx: -10, ffx: 34, frown: 1, eye: 0.8, mouth: 0.4, hilt: 0, draw: 0, free: 0 }),
+  swing: (t) => ({ nx: 50, ny: 8, fx: 52, fy: 4, lean: 0.4, frown: 1, mouth: 0.8, eye: 0.4, ffx: 34, nfx: -20, hx: 6 }),
+  down: (t) => ({ hy: 14, hx: 0, lean: -0.42 + wave(t, 2.5, 0.03), head: 0.24, nx: -24, ny: 38, fx: 32 + wave(t, 7, 9), fy: -18 + wave(t, 7, 4), nfx: 62, ffx: 56, nfp: -0.8, ffp: -0.95, eye: 1.3, brow: 1, frown: -0.8, mouth: 0.4, smile: 0 }),
+  sprawl: (t) => ({ hy: 14, lean: -0.34, head: 0.1, nx: -26, ny: 38, fx: 10, fy: -38, nfx: 62, ffx: 56, nfp: -0.8, ffp: -0.95, eye: 0.5, brow: 0.4, mouth: 0.25 }),
+  shield: () => ({ nx: -34, ny: 6, fx: 42, fy: 2, lean: 0.1, frown: 1, eye: 1.2, mouth: 0.6, nfx: -22, ffx: 22, smile: -0.5 }),
+  dust: (t) => ({ nx: 14, ny: 48 + wave(t, 14, 7), fx: 20, fy: 50 - wave(t, 14, 7), lean: 0.2, gy: 0.8, smile: 0.5 }),
+  proud: () => ({ nx: -8, ny: 40, fx: 14, fy: 40, lean: -0.08, smile: 1, eye: 0.7 }),
+  arm: () => ({ fx: 34, fy: 6, nx: 0, ny: 56, smile: 0.8, lean: -0.04, eye: 0.7 }),
+  push: (t) => ({ nx: 46, ny: 22, fx: 48, fy: 20, lean: 0.36, hx: -6, frown: 0.3 }),
+  peek: (t) => ({ hy: 34, lean: 0.24, nx: 30, ny: -2, fx: 34, fy: -4, eye: 1.4, brow: 1, frown: -0.7, mouth: 0.25, nfx: -16, ffx: 16 }),
+  tray: () => ({ nx: 34, ny: 24, fx: 38, fy: 22, lean: 0, smile: 0.5, eye: 0.85 }),
+  hips: () => ({ nx: -4, ny: 40, fx: 14, fy: 40, smile: 0.6, eye: 0.8, lean: -0.05, head: 0.05 }),
+  feel: () => ({ fx: 52, fy: -26, nx: 4, ny: 54, lean: 0.12, smile: 0.4, eye: 0.8, frown: -0.5, brow: 0.4 }),
+  show: () => ({ fx: 44, fy: 22, nx: 2, ny: 54, smile: 0.9, eye: 0.7, head: 0.08 }),
+};
+const doings = Object.keys(DO);
+
+const GAIT = { slow: { L: 56, lift: 9, bob: 2.4 }, mid: { L: 52, lift: 12, bob: 3.2 }, fast: { L: 37, lift: 15, bob: 3.4 }, run: { L: 66, lift: 26, bob: 7 } };
+
+function aim(who, doing, t, mood, tall) {
+  const calm = who === 'anselm' ? STANCE[mood] : null, p = { ...BASE, hy: HIPS[who], ...calm };
+  Object.assign(p, (DO[doing] || DO.stand)(t, who === 'anselm' ? mood : 'mid', p));
+  if (who !== 'anselm') { // the others are of another height; the poses above are drawn for his
+    const own = HIPS[who]; p.hy = p.hy === own ? own : p.hy < 50 ? p.hy : own + (p.hy - 91); p.flush = 0; p.draw = p.free = p.hilt = 0;
+    const k = who === 'veit' ? 0.88 : who === 'jost' ? 1.1 : 0.95; p.nx *= k; p.ny *= k; p.fx *= k; p.fy *= k; if (who === 'veit' && p.hy < 50) { p.nfx *= 0.78; p.ffx *= 0.78; }
+  }
+  return p;
+}
+
+// A spring that comes to rest without swinging over, solved exactly, so that it is the same at 60, 90 and 240 pictures a second.
+function spring(s, to, dt, w) { const x = s[0] - to, v = s[1], e = Math.exp(-w * dt), q = (v + w * x) * dt; s[0] = to + (x + q) * e; s[1] = (v - w * q) * e; return s[0]; }
+
+const QUICK = { eye: 26, brow: 24, mouth: 26, gx: 14, gy: 14, flush: 9, breath: 12, tache: 15, cape: 8, smile: 14, nfx: 17, ffx: 17, nfy: 20, ffy: 20 };
+class Body {
+  constructor(who) { this.who = who; this.s = null; this.phase = 0; this.go = [0, 0]; this.gait = [[52, 0], [12, 0], [3, 0]]; this.side = [1, 0]; this.kick = 0; this.p = {}; this.lastX = null; }
+  // x: where he stands in the world. moving: 0..1
+  update(dt, { x, doing, t, mood, moving = 0, run = false, face = 1, chest = 0, jolt = 0, rest = 0 }) {
+    const to = aim(this.who, doing, t, mood), who = this.who;
+    if (!this.s) { this.s = {}; for (const k of KEYS) this.s[k] = [to[k], 0]; this.side = [face, 0]; }
+    // springs in his body are quicker when his heart is
+    const w = mood === 'fast' && who === 'anselm' ? 20 : 14.5; for (const k of KEYS) { spring(this.s[k], to[k], dt, QUICK[k] || w); this.p[k] = this.s[k][0]; }
+    const go = clamp(spring(this.go, moving ? 1 : 0, dt, 13)), g = GAIT[run ? 'run' : mood], p = this.p; const [L, lift, bob] = [g.L, g.lift, g.bob].map((v, i) => spring(this.gait[i], v * (who === 'veit' ? 0.82 : 1), dt, 9));
+    const dx = this.lastX === null ? 0 : x - this.lastX; this.lastX = x; if (Math.abs(dx) < 40) this.phase = (this.phase + Math.abs(dx) / (2 * L)) % 1;
+    if (go > 0.002) {
+      const back = dx * face < -0.001 ? -1 : 1; this.back = lerp(this.back ?? 1, back, 0.2);
+      const foot = (q) => { q = ((q % 1) + 1) % 1; if (q < 0.5) return [L / 2 - L * q * 2, 0, q < 0.08 ? -0.22 * (1 - q / 0.08) : q > 0.38 ? ((q - 0.38) / 0.12) * 0.4 : 0]; const u = (q - 0.5) * 2; return [-L / 2 + L * ease(u), Math.sin(u * Math.PI) * lift, lerp(0.75, -0.22, ease(u))]; };
+      const n = foot(this.phase), f = foot(this.phase + 0.5), toe = mood === 'fast' && who === 'anselm' ? 0.3 : 0;
+      p.nfx = lerp(p.nfx, n[0] - 3, go); p.nfy = lerp(p.nfy, n[1], go); p.nfp = lerp(p.nfp, n[2] + toe, go); p.ffx = lerp(p.ffx, f[0] + 5, go); p.ffy = lerp(p.ffy, f[1], go); p.ffp = lerp(p.ffp, f[2] + toe, go);
+      const c = Math.cos(this.phase * TAU), up = Math.cos(this.phase * 2 * TAU); p.hy += go * (up * -bob * 0.5 - 1.5); p.lean += go * (run ? 0.12 : 0.03); p.cape += go * (0.14 + 0.05 * up);
+      if (!(p.hilt > 0.5)) p.nx -= c * 21 * go; if (!['carry', 'tray', 'pull', 'after', 'charge', 'arm'].includes(doing) && !(mood === 'fast' && who === 'anselm')) { p.fx += c * 18 * go; } p.sway = Math.sin(this.phase * TAU) * 0.05 * go;
+    } else p.sway = 0;
+    p.breath += chest; p.sh -= chest * 2.2 + jolt * 4; p.lean -= jolt * 0.07; p.hy += jolt * 3.5; p.brow += jolt * 0.6; p.eye += jolt * 0.35; p.tache += jolt * 0.5 + chest * 0.12;
+    if (rest) { p.sh += rest * 5; p.eye = p.eye > 0.5 ? p.eye - (p.eye - 0.5) * rest * 0.8 : p.eye; p.head += rest * 0.07; p.mouth *= 1 - rest; } // under a resting thumb he breathes out
+    this.flip = clamp(spring(this.side, face, dt, 22), -1, 1);
+    return p;
+  }
+}
+return { KEYS, doings, aim, spring, Body };
+})();
+
+const in_puppets = (() => {
+// Figures of cut card on thin joints. Every part is painted once, hanging down from its joint, and then only turned and moved.
+const { card, clamp, lerp, line, oval, P, pin, put, sprite, TAU } = in_paper;
+
+const parts = {}; // name -> picture, filled by paintPuppets
+const S = 1.15; // parts are painted a little larger than they are shown, so that turning them stays crisp
+const make = (name, w, h, ox, oy, paint) => { parts[name] = () => (parts[name] = sprite(w, h, ox, oy, paint, S)); };
+const part = (name) => (typeof parts[name] === 'function' ? parts[name]() : parts[name]);
+
+const limb = (l, a, b, bulge = 0) => `M${-a} -2 C${-a - 1} ${-a - 1} ${a + 1} ${-a - 1} ${a} -2 C${a + bulge} ${l * 0.35} ${b + bulge * 0.6} ${l * 0.7} ${b} ${l + 1} C${b} ${l + b + 1} ${-b} ${l + b + 1} ${-b} ${l + 1} C${-b - bulge * 0.3} ${l * 0.6} ${-a - bulge * 0.3} ${l * 0.35} ${-a} -2Z`;
+const hand = (g, y, skin, r = 5.2) => { card(g, `M-4 ${y - 3} C-6 ${y + 3} -5 ${y + r * 2} 0 ${y + r * 2} C6 ${y + r * 2} 6.5 ${y + 3} 4 ${y - 3}Z`, skin, { shadow: 0.2 }); card(g, `M2 ${y} C6 ${y + 1} 8 ${y + 5} 6 ${y + 7} C3.5 ${y + 7} 2.5 ${y + 4} 1 ${y + 3}Z`, skin, { shadow: 0.25, edge: 0.3 }); };
+
+// ---- who is built how: lengths in points ------------------------------------------------------------------------------
+const BODY = {
+  anselm: { thigh: 45, shin: 44, torso: 74, up: 34, fore: 31, neckX: 3, shX: 2, headY: 0, eyes: [[11, -36, 4.6], [23.5, -36.5, 3.9]], brow: '#8f8a86', skin: '#e8b48b', mouth: [16, -13], lid: '#d79f78' },
+  jost: { thigh: 47, shin: 47, torso: 80, up: 38, fore: 35, neckX: 3, shX: 1, headY: 0, eyes: [[10, -36, 4], [20.5, -36.5, 3.5]], brow: '#6b3e1f', skin: '#e3a77c', mouth: [13, -13], lid: '#cf9067' },
+  veit: { thigh: 34, shin: 33, torso: 66, up: 31, fore: 29, neckX: 2, shX: 4, headY: 0, eyes: [[9, -33, 4.2], [20.5, -33.5, 3.7]], brow: '#3a2418', skin: '#d99a70', mouth: [15, -15], lid: '#c2835b' },
+  hedwig: { thigh: 40, shin: 40, torso: 68, up: 32, fore: 30, neckX: 2, shX: 2, headY: 0, eyes: [[10, -33, 4.3], [21, -33.5, 3.7]], brow: '#a9a29b', skin: '#e2a981', mouth: [15, -14], lid: '#cd9069' },
+};
+
+function paint() {
+  // Sir Anselm ------------------------------------------------------------------------------------------------------------
+  const steel = '#a9b8bd', steelDark = '#7f9097', hose = '#7a4a33', hoseFar = '#5c3527', skin = BODY.anselm.skin, cloth = '#d9bd84', brick = '#a53f2e';
+  for (const far of [false, true]) {
+    const n = far ? 'F' : 'N', st = far ? steelDark : steel, ho = far ? hoseFar : hose;
+    make('anselm.thigh' + n, 34, 66, 17, 11, (g) => { card(g, limb(45, 11, 8, 2), ho); if (!far) card(g, 'M-12 -4 C-13 8 -11 20 -9 25 L9 25 C12 18 13 6 12 -4Z', st, { shadow: 0.2 }); });
+    make('anselm.shin' + n, 46, 66, 17, 10, (g) => {
+      card(g, limb(42, 7.5, 6, 2), ho);
+      card(g, 'M-8 6 C-9 20 -7.5 32 -7 38 L7.5 38 C9.5 28 10 16 8 6 C4 3 -4 3 -8 6Z', st, { shadow: 0.2, inside: (h) => line(h, 'M2 6 C4 18 3 30 2 38', 'rgba(255,255,255,.35)', 2) });
+      card(g, oval(0, 1, 9, 8), st, { shadow: 0.25 }); pin(g, 0, 1);
+    });
+    make('anselm.boot' + n, 44, 26, 13, 9, (g) => card(g, 'M-7 -7 L7 -7 C8 -1 11 1 20 2 C27 3 27 10 25 11 L-9 11 C-10 4 -9 -2 -7 -7Z', far ? '#33221f' : '#47302a', { inside: (h) => line(h, 'M-9 9 L26 9', 'rgba(0,0,0,.4)', 3) }));
+    make('anselm.wet' + n, 44, 26, 13, 9, (g) => card(g, 'M-7 -7 L7 -7 C8 -1 11 1 20 2 C27 3 27 10 25 11 L-9 11 C-10 4 -9 -2 -7 -7Z', far ? '#1f3540' : '#2a4954', { edge: 0.7, inside: (h) => { line(h, 'M-6 -4 C0 -1 5 -4 7 -5', '#a9dbe0', 2); line(h, 'M12 4 L20 5', '#c7eff0', 2); line(h, 'M-6 4 L2 5', '#7fc0cb', 1.6); } }));
+    make('anselm.up' + n, 40, 58, 20, 15, (g) => {
+      card(g, limb(34, 8.5, 6.5, 1), far ? '#a98f60' : cloth);
+      card(g, 'M-14 -3 C-13 -14 13 -14 15 -2 C16 7 13 13 9 15 C2 11 -5 11 -11 14 C-14 8 -15 3 -14 -3Z', st, { inside: (h) => { line(h, 'M-13 5 C-4 0 6 0 14 6', 'rgba(20,20,40,.35)', 1.4); line(h, 'M-9 -7 C-2 -11 6 -11 11 -6', 'rgba(255,255,255,.5)', 2); } });
+      pin(g, 0, 0);
+    });
+    make('anselm.fore' + n, 30, 60, 14, 9, (g) => {
+      hand(g, 31, far ? '#c4926d' : skin);
+      card(g, limb(27, 6.8, 5, 1), far ? '#a98f60' : cloth);
+      card(g, 'M-7 9 L7 9 C8 18 7 25 8 31 L-8 31 C-7 24 -8 17 -7 9Z', st, { shadow: 0.2, inside: (h) => line(h, 'M2 9 L3 31', 'rgba(255,255,255,.4)', 2) });
+      pin(g, 0, 0, 1.4);
+    });
+  }
+  make('anselm.torso', 76, 112, 37, 88, (g) => {
+    card(g, 'M-19 6 C-22 14 -21 18 -18 21 L-10 17 L-3 22 L5 17 L13 22 L21 16 C24 11 23 6 21 0Z', '#8d9698', { inside: (h) => { for (let y = 2; y < 24; y += 3.4) for (let x = -22; x < 26; x += 4) line(h, `M${x} ${y} a2 2 0 0 0 4 0`, 'rgba(30,30,50,.5)', 0.9); } }); // mail
+    card(g, 'M-18 -40 C-23 -20 -21 0 -19 9 C-5 14 12 13 23 8 C31 -4 30 -22 22 -40Z', cloth, { inside: (h) => { for (const x of [-12, -4, 5, 14, 22]) line(h, `M${x} -40 C${x + 3} -20 ${x + 3} -5 ${x - 1} 12`, 'rgba(110,70,30,.4)', 1.3); } }); // what the armour no longer covers
+    card(g, 'M-20 1 C-6 7 12 6 25 0 L25 6 C12 12 -6 13 -20 7Z', '#4c2c20', { shadow: 0.25 }); card(g, 'M10 1 L19 0 L20 8 L11 10Z', '#d9a94e', { shadow: 0.2 });
+    card(g, 'M-17 -73 C-22 -58 -23 -42 -20 -29 C-8 -22 12 -22 27 -31 C31 -44 28 -62 17 -73 C6 -78 -8 -78 -17 -73Z', steel, { inside: (h) => {
+      const f = h.createLinearGradient(-22, 0, 30, 0); f.addColorStop(0, 'rgba(40,50,70,.5)'); f.addColorStop(0.55, 'rgba(255,255,255,0)'); f.addColorStop(0.72, 'rgba(255,255,255,.55)'); f.addColorStop(1, 'rgba(60,60,80,.25)'); h.fillStyle = f; h.fillRect(-30, -80, 70, 70);
+      line(h, 'M11 -76 C19 -58 19 -40 14 -24', 'rgba(40,50,70,.45)', 1.5); line(h, 'M-19 -36 C-5 -29 14 -29 28 -38', 'rgba(40,50,70,.4)', 1.3);
+    } });
+    for (const y of [-56, -36]) { line(g, `M-19 ${y} L-9 ${y + 1}`, '#4c2c20', 3); pin(g, -9, y + 1, 1.5); } // straps on their last hole
+  });
+  make('anselm.cape', 58, 112, 34, 8, (g) => card(g, 'M2 -3 C10 0 12 8 9 14 C8 44 10 70 13 92 C6 100 0 91 -6 97 C-12 101 -18 91 -27 94 C-24 62 -20 24 -12 2 C-8 -4 -3 -5 2 -3Z', brick, { inside: (h) => { line(h, 'M-4 4 C-10 34 -12 62 -14 96', 'rgba(60,10,20,.45)', 3); line(h, 'M4 10 C2 40 2 66 2 96', 'rgba(60,10,20,.35)', 3); line(h, 'M-12 20 C-17 50 -20 70 -21 92', 'rgba(255,190,140,.25)', 2.4); } }));
+  for (const [head, skin] of [['anselm.head', BODY.anselm.skin], ['anselm.hot', '#dd6a4c']]) make(head, 78, 82, 38, 68, (g) => {
+    card(g, 'M-9 -14 L-8 8 L12 8 L13 -10Z', '#cf9a73', { shadow: 0.2 });
+    card(g, 'M-14 -30 C-17 -50 -4 -62 10 -61 C25 -60 33 -50 31 -38 C31 -30 31 -20 27 -10 C23 -3 12 -1 4 -4 C-6 -8 -13 -18 -14 -30Z', skin, { inside: (h) => { const f = h.createLinearGradient(-16, 0, 32, 0); f.addColorStop(0, 'rgba(150,70,40,.35)'); f.addColorStop(0.5, 'rgba(255,220,180,0)'); h.fillStyle = f; h.fillRect(-20, -70, 60, 70); line(h, 'M6 -52 C13 -54 20 -54 26 -51', 'rgba(140,70,40,.35)', 1.2); line(h, 'M7 -47.5 C13 -49 21 -49 27 -47', 'rgba(140,70,40,.3)', 1.1); } });
+    card(g, 'M-3 -45 C-9 -52 -17 -50 -20 -42 C-25 -36 -21 -30 -23 -25 C-24 -18 -17 -13 -12 -13 C-8 -14 -6 -18 -8 -22 C-10 -30 -8 -38 -3 -45Z', '#ded8cc', { inside: (h) => { for (const d of ['M-8 -46 C-15 -42 -17 -34 -16 -28', 'M-10 -40 C-16 -34 -15 -24 -17 -18', 'M-7 -36 C-11 -28 -9 -20 -12 -15']) line(h, d, 'rgba(110,95,95,.45)', 1.2); } }); // what is left of his hair
+    card(g, 'M-6 -36 C-11 -38 -12 -28 -8 -24 C-5 -22 -2 -25 -2 -30 C-2 -34 -3 -36 -6 -36Z', head === 'anselm.hot' ? '#cf4a36' : '#dfa57c', { shadow: 0.22 });
+    card(g, 'M2 -60 C8 -66 17 -64 15 -60 C12 -61 8 -60 5 -58Z', '#ded8cc', { shadow: 0.2 });
+  });
+  for (const [nose, tone] of [['anselm.nose', '#e2a079'], ['anselm.noseHot', '#d2553c']]) make(nose, 26, 30, 8, 20, (g) => card(g, 'M-2 -17 C2 -16 5 -9 10 -4 C14 1 11 7 5 6 C0 6 -4 4 -4 1 C-3 -5 -4 -12 -2 -17Z', tone, { shadow: 0.3, blur: 2 }));
+  make('anselm.tacheN', 44, 24, 34, 9, (g) => card(g, 'M3 -4 C-6 -8 -16 -4 -21 2 C-24 5 -28 4 -30 0 C-31 7 -25 12 -18 10 C-10 9 -2 9 4 4Z', '#efe9dc', { shadow: 0.42, inside: (h) => { line(h, 'M0 -1 C-9 -3 -16 2 -23 7', 'rgba(120,100,100,.5)', 1.1); line(h, 'M1 2 C-7 2 -12 5 -18 8', 'rgba(120,100,100,.4)', 1); } }));
+  make('anselm.tacheF', 34, 22, 6, 9, (g) => card(g, 'M-3 -4 C4 -7 10 -4 14 1 C16 4 20 3 21 0 C23 6 18 10 13 9 C7 8 1 8 -4 4Z', '#e2dbcd', { shadow: 0.3, inside: (h) => line(h, 'M0 -1 C6 -2 11 2 16 6', 'rgba(120,100,100,.5)', 1.1) }));
+  make('scabbard', 20, 86, 9, 8, (g) => { card(g, 'M-5 0 L5 0 L3.6 66 C2 73 -2 73 -3.6 66Z', '#5b2a26'); card(g, 'M-6 -2 L6 -2 L5.6 8 L-5.6 8Z', '#d9a94e', { shadow: 0.2 }); card(g, 'M-4 58 L4 58 L3 68 C1 73 -1 73 -3 68Z', '#d9a94e', { shadow: 0.1 }); });
+  const hilt = (g) => { card(g, 'M-2.4 -13 L2.4 -13 L2.4 0 L-2.4 0Z', '#4c2c20', { shadow: 0.2 }); card(g, oval(0, -15, 4.2), '#d9a94e', { shadow: 0.2 }); card(g, 'M-12 -2 C-6 -4 6 -4 12 -2 L12 2.5 C6 1 -6 1 -12 2.5Z', '#d9a94e', { shadow: 0.3 }); };
+  const blade = 'rgba(70,84,100,.6)';
+  make('sword', 34, 104, 17, 22, (g) => { card(g, 'M-4 0 L4 0 L3 62 L0 71 L-3 62Z', '#dfe8e8', { edge: 0.8, inside: (h) => line(h, 'M0 0 L0 60', blade, 1.4) }); hilt(g); });
+  make('swordBent', 74, 92, 17, 22, (g) => { card(g, 'M-4 0 L4 0 L4 28 C4 38 12 42 24 38 L46 26 L52 26 L49 32 L27 45 C10 52 -4 44 -4 30Z', '#dfe8e8', { edge: 0.8, inside: (h) => line(h, 'M0 0 L0 30 C1 42 12 46 26 41 L47 29', blade, 1.4) }); hilt(g); });
+
+  // Jost and Veit ---------------------------------------------------------------------------------------------------------
+  const folk = (who, o) => {
+    for (const far of [false, true]) {
+      const n = far ? 'F' : 'N', b = BODY[who], c = (a) => a[far ? 1 : 0];
+      make(`${who}.thigh${n}`, 38, b.thigh + 26, 19, 13, (g) => card(g, limb(b.thigh, o.leg + 2, o.leg - 1, 2), c(o.hose)));
+      make(`${who}.shin${n}`, 34, b.shin + 22, 17, 10, (g) => { card(g, limb(b.shin - 2, o.leg - 1.5, o.leg - 3.5, 2), c(o.hose)); card(g, `M${-o.leg + 1} ${b.shin * 0.55} L${o.leg - 1} ${b.shin * 0.55} L${o.leg - 3} ${b.shin} L${-o.leg + 3} ${b.shin}Z`, c(o.boot), { shadow: 0.15 }); pin(g, 0, 0, 1.3); });
+      make(`${who}.boot${n}`, 42, 24, 13, 9, (g) => card(g, 'M-6 -6 L6 -6 C7 -1 10 1 18 3 C24 4 24 10 22 11 L-8 11 C-9 4 -8 -2 -6 -6Z', c(o.boot)));
+      make(`${who}.up${n}`, 34, b.up + 24, 17, 12, (g) => { card(g, limb(b.up, o.arm + 1.5, o.arm - 0.5, 1), c(o.coat)); pin(g, 0, 0); });
+      make(`${who}.fore${n}`, 30, b.fore + 26, 14, 9, (g) => { hand(g, b.fore - 1, far ? o.skinFar : BODY[who].skin, o.fist); card(g, limb(b.fore - 4, o.arm - 0.5, o.arm - 2, 1), c(o.coat)); card(g, `M${-o.arm} ${b.fore - 8} L${o.arm} ${b.fore - 8} L${o.arm + 0.5} ${b.fore - 1} L${-o.arm - 0.5} ${b.fore - 1}Z`, c(o.cuff), { shadow: 0.2 }); pin(g, 0, 0, 1.3); });
+    }
+  };
+  folk('jost', { leg: 8, arm: 7, fist: 5, skinFar: '#bd8460', hose: ['#8a6a3c', '#69502e'], boot: ['#3f2a22', '#2e1f1b'], coat: ['#4f7a5c', '#385844'], cuff: ['#d8c79c', '#b0a078'] });
+  make('jost.torso', 62, 118, 30, 92, (g) => {
+    card(g, 'M-13 -78 C-17 -50 -16 -20 -19 19 C-7 24 8 24 20 19 C18 -10 20 -50 14 -78 C6 -83 -6 -83 -13 -78Z', '#4f7a5c', { inside: (h) => { line(h, 'M4 -80 C7 -50 5 -10 4 24', 'rgba(20,40,30,.5)', 1.4); for (const y of [-64, -48, -32]) pin(h, 8, y, 1.5); line(h, 'M-12 -4 C-13 6 -13 12 -14 22 M12 -2 C14 8 14 14 14 22', 'rgba(20,40,30,.35)', 2); } });
+    card(g, 'M-17 -8 C-6 -4 8 -4 18 -8 L18 -2 C8 2 -6 2 -17 -2Z', '#3f2a22', { shadow: 0.2 });
+    card(g, 'M-12 -80 C-4 -72 8 -72 14 -80 L12 -86 L-10 -86Z', '#d8c79c', { shadow: 0.25 });
+  });
+  make('jost.head', 82, 92, 38, 78, (g) => {
+    card(g, 'M-7 -12 L-7 8 L8 8 L9 -10Z', '#c98d64', { shadow: 0.2 });
+    card(g, 'M-12 -30 C-13 -48 -4 -57 8 -57 C20 -57 26 -48 25 -38 C25 -26 24 -12 19 -2 C15 5 7 4 2 0 C-7 -7 -12 -18 -12 -30Z', BODY.jost.skin);
+    card(g, 'M-3 -46 C-14 -50 -20 -36 -17 -20 C-15 -14 -9 -13 -8 -18 C-9 -28 -8 -36 -3 -40Z', '#a45a26', { inside: (h) => line(h, 'M-9 -44 C-14 -36 -14 -26 -12 -18', 'rgba(60,20,10,.4)', 1.3) });
+    card(g, oval(-5, -30, 4, 6), '#d3946a', { shadow: 0.2 });
+    card(g, 'M-22 -45 C-14 -50 -12 -70 4 -73 C16 -75 23 -62 23 -51 C30 -50 38 -47 40 -43 C24 -42 -4 -40 -22 -45Z', '#7b5a34', { shadow: 0.4, inside: (h) => line(h, 'M-13 -50 C0 -47 14 -48 24 -52', '#3f2a22', 4) });
+  });
+  make('jost.nose', 30, 28, 8, 18, (g) => card(g, 'M-2 -15 C3 -13 9 -6 16 -3 C20 0 16 5 10 5 C3 6 -4 4 -4 0 C-3 -5 -4 -11 -2 -15Z', '#dc9468', { shadow: 0.3, blur: 2 }));
+  folk('veit', { leg: 11, arm: 9.5, fist: 6.4, skinFar: '#b87e59', hose: ['#5e4a5c', '#453645'], boot: ['#4a3022', '#36231a'], coat: ['#c08a34', '#936823'], cuff: ['#7a4a2a', '#5c3720'] });
+  make('veit.torso', 86, 108, 40, 80, (g) => {
+    card(g, 'M-20 -64 C-28 -44 -30 -14 -27 17 C-10 23 14 23 31 16 C36 -14 32 -46 20 -64 C8 -70 -10 -70 -20 -64Z', '#c08a34', { inside: (h) => { line(h, 'M8 -66 C15 -40 14 -10 10 22', 'rgba(80,40,10,.5)', 1.5); for (const y of [-48, -32, 6]) pin(h, 15, y, 1.6); line(h, 'M-20 -10 C-23 4 -22 12 -22 20', 'rgba(80,40,10,.35)', 2.4); } });
+    card(g, 'M-29 -10 C-10 -2 16 -2 34 -11 L34 -3 C16 5 -10 5 -29 -3Z', '#4a3022', { shadow: 0.25 }); card(g, 'M14 -7 L23 -9 L24 0 L15 2Z', '#d9a94e', { shadow: 0.2 });
+  });
+  make('veit.head', 84, 86, 40, 68, (g) => {
+    card(g, 'M-15 -28 C-17 -46 -4 -56 8 -55 C22 -54 28 -44 27 -32 C27 -16 22 2 6 2 C-8 2 -14 -14 -15 -28Z', BODY.veit.skin);
+    card(g, 'M-15 -36 C-20 -20 -18 0 -8 9 C0 16 18 15 25 4 C30 -4 29 -16 27 -22 C24 -16 20 -20 14 -20 C6 -20 2 -16 -2 -20 C-6 -24 -6 -32 -8 -38Z', '#4a2c1c', { inside: (h) => { for (const d of ['M-10 -26 C-10 -10 -4 0 2 8', 'M-3 -14 C-1 -2 4 6 10 11', 'M8 -10 C10 0 14 6 18 8', 'M18 -12 C19 -4 22 0 24 0']) line(h, d, 'rgba(210,140,90,.28)', 1.3); } });
+    card(g, oval(-9, -32, 4.4, 6), '#c98a62', { shadow: 0.2 });
+  });
+  make('veit.nose', 26, 24, 9, 16, (g) => card(g, 'M-3 -12 C2 -12 6 -7 9 -3 C12 3 7 7 2 7 C-4 7 -7 3 -6 -2 C-5 -6 -5 -10 -3 -12Z', '#cf8259', { shadow: 0.3, blur: 2 }));
+  make('hat', 66, 36, 32, 28, (g) => card(g, 'M-24 0 C-22 -8 -18 -8 -16 -10 C-14 -24 14 -27 18 -11 C22 -10 26 -6 28 -1 C12 5 -10 5 -24 0Z', '#5a7f86', { shadow: 0.4, inside: (h) => { line(h, 'M-17 -8 C-6 -3 8 -3 19 -9', '#2f474f', 4); } }));
+
+  // Hedwig ----------------------------------------------------------------------------------------------------------------
+  folk('hedwig', { leg: 8, arm: 8, fist: 5.4, skinFar: '#c08a65', hose: ['#4a3b3b', '#352a2b'], boot: ['#3a2723', '#2a1c1a'], coat: ['#8c3f4a', '#692d38'], cuff: ['#eadfc4', '#c0b498'] });
+  make('hedwig.torso', 68, 92, 33, 80, (g) => card(g, 'M-17 -66 C-24 -46 -23 -20 -19 6 L22 6 C28 -20 29 -46 17 -66 C8 -72 -8 -72 -17 -66Z', '#8c3f4a', { inside: (h) => { card(h, 'M-2 -72 L18 -72 C30 -46 28 -20 24 8 L-6 8 C-3 -20 -5 -46 -2 -72Z', '#eadfc4', { shadow: 0.2, edge: 0.3 }); line(h, 'M10 -66 C12 -40 12 -20 9 6', 'rgba(140,110,80,.3)', 1.6); } }));
+  make('hedwig.skirt', 104, 100, 50, 8, (g) => { card(g, 'M-19 -4 C-26 20 -38 54 -42 82 C-20 90 24 90 44 82 C38 54 28 20 22 -4Z', '#7a3441', { inside: (h) => { for (const d of ['M-14 2 C-20 34 -28 60 -30 84', 'M-6 2 C-8 34 -12 60 -12 86', 'M30 40 C34 60 36 70 37 84']) line(h, d, 'rgba(40,10,20,.4)', 3); } }); card(g, 'M-7 -5 C-10 24 -10 44 -8 64 C6 70 22 70 33 62 C31 40 27 18 23 -5Z', '#eadfc4', { shadow: 0.25, inside: (h) => { line(h, 'M4 2 C4 30 5 48 6 66 M16 2 C19 30 21 46 22 66', 'rgba(140,110,80,.35)', 2); } }); card(g, 'M-20 -7 L23 -7 L24 0 L-21 0Z', '#5a2632', { shadow: 0.2 }); });
+  make('hedwig.head', 80, 88, 38, 72, (g) => {
+    card(g, oval(-14, -52, 11, 10), '#b9b2a8', { inside: (h) => { line(h, 'M-22 -54 C-16 -60 -8 -56 -7 -49 M-20 -49 C-15 -54 -11 -52 -10 -47', 'rgba(80,70,75,.5)', 1.3); } });
+    card(g, 'M-8 -12 L-8 8 L10 8 L11 -10Z', '#c98f69', { shadow: 0.2 });
+    card(g, 'M-13 -28 C-15 -46 -4 -56 8 -55 C21 -54 28 -45 27 -32 C27 -20 23 -6 13 -2 C2 2 -11 -10 -13 -28Z', BODY.hedwig.skin, { inside: (h) => { h.fillStyle = 'rgba(210,90,70,.28)'; h.fill(oval(5, -21, 7, 5)); h.fill(oval(24, -22, 4, 4)); } });
+    card(g, 'M26 -40 C22 -47 12 -46 4 -43 C-4 -40 -6 -30 -9 -21 C-16 -22 -19 -36 -15 -46 C-10 -59 12 -63 23 -52 C27 -48 27 -43 26 -40Z', '#c9c2b7', { inside: (h) => { for (const d of ['M22 -46 C12 -54 -4 -50 -10 -30', 'M18 -51 C6 -57 -8 -52 -13 -34']) line(h, d, 'rgba(80,70,75,.45)', 1.2); } });
+    card(g, oval(-6, -27, 3.6, 5), '#d2976f', { shadow: 0.2 });
+  });
+  make('hedwig.nose', 22, 22, 8, 14, (g) => card(g, 'M-2 -11 C2 -10 5 -5 8 -2 C10 2 6 5 2 5 C-3 5 -5 3 -4 0 C-3 -4 -4 -8 -2 -11Z', '#d6936b', { shadow: 0.28, blur: 2 }));
+
+  // the goat --------------------------------------------------------------------------------------------------------------
+  const fur = '#e6ddca', furFar = '#b5aa96';
+  for (const far of [false, true]) { const n = far ? 'F' : 'N', c = far ? furFar : fur; make('goat.leg' + n, 20, 28, 10, 6, (g) => card(g, limb(17, 6, 3.6, 1), c)); make('goat.shin' + n, 18, 28, 9, 5, (g) => { card(g, limb(15, 3.8, 2.8), c); card(g, 'M-4 15 L4 15 L5 21 L-4 21Z', '#3a2c2a', { shadow: 0.1 }); }); }
+  make('goat.body', 92, 66, 44, 36, (g) => card(g, 'M-34 -14 C-24 -21 14 -20 28 -18 C38 -14 38 4 28 12 C24 18 20 14 17 19 C12 13 8 20 3 15 C-3 21 -8 14 -13 18 C-20 14 -28 17 -33 9 C-39 2 -39 -9 -34 -14Z', fur, { inside: (h) => { for (const [x, y] of [[-26, -4], [-16, 4], [-6, -6], [4, 4], [14, -8], [22, 3], [-10, 10], [12, 11]]) line(h, `M${x} ${y} c2 4 1 6 -1 8`, 'rgba(120,95,75,.5)', 1.3); h.fillStyle = 'rgba(122,84,56,.75)'; h.fill(P('M-40 -20 C-26 -24 -14 -16 -16 -4 C-18 8 -30 12 -40 6Z')); } }));
+  make('goat.neck', 34, 46, 16, 36, (g) => card(g, 'M-11 4 C-12 -14 -8 -28 0 -32 C8 -30 11 -22 9 -8 C10 0 8 6 4 9 C-2 10 -8 9 -11 4Z', fur, { inside: (h) => { line(h, 'M-5 2 C-6 -8 -4 -16 -1 -22 M3 4 C4 -4 4 -10 3 -16', 'rgba(120,95,75,.4)', 1.3); } }));
+  make('goat.head', 66, 62, 26, 34, (g) => {
+    card(g, 'M-4 -10 C-12 -20 -16 -27 -8 -31 C-10 -24 -6 -16 3 -12Z', '#8b7a62'); card(g, 'M1 -11 C-4 -22 -6 -29 3 -32 C0 -25 3 -17 9 -12Z', '#a8967a');
+    card(g, 'M-8 -8 C-2 -15 10 -14 17 -7 C24 -2 32 3 32 9 C31 14 24 15 18 13 C8 14 -2 13 -8 6 C-11 1 -11 -4 -8 -8Z', fur, { inside: (h) => { h.fillStyle = 'rgba(122,84,56,.8)'; h.fill(P('M8 -14 C16 -8 24 -2 34 6 L34 -14Z')); line(h, 'M22 10 C26 9 29 9 32 8', '#5a3f35', 1.4); h.fillStyle = '#5a3f35'; h.fill(oval(29, 4, 1.5, 1)); } });
+    card(g, 'M12 12 C13 20 16 24 13 29 C19 26 22 18 21 13Z', '#cfc4ae', { shadow: 0.2 });
+    card(g, 'M-7 -6 C-15 -10 -22 -7 -24 -1 C-18 3 -11 2 -6 0Z', fur, { shadow: 0.35 });
+    g.fillStyle = '#e9c65b'; g.fill(oval(10, -3, 4, 3.4)); g.fillStyle = '#241512'; g.fill(oval(10.4, -3, 2.6, 1.1)); // the pupil of a goat lies on its side
+  });
+  make('goat.tail', 20, 20, 14, 14, (g) => card(g, 'M3 2 C-2 -2 -6 -8 -11 -9 C-9 -3 -7 4 0 6Z', fur));
+  make('bell', 12, 14, 6, 3, (g) => card(g, 'M-4 8 C-3 1 -2 0 0 0 C2 0 3 1 4 8Z', '#d9a94e', { shadow: 0.3, blur: 2 }));
+
+  // the hare --------------------------------------------------------------------------------------------------------------
+  const hare = '#b98a5c';
+  make('hare.body', 56, 50, 28, 40, (g) => { card(g, oval(-19, -8, 6, 5), '#f1e6d2'); card(g, 'M-18 0 C-24 -14 -14 -28 2 -29 C14 -28 16 -14 13 -2 C8 3 -10 4 -18 0Z', hare, { inside: (h) => { line(h, 'M-12 -2 C-14 -12 -6 -18 1 -13', 'rgba(80,45,25,.5)', 1.6); h.fillStyle = 'rgba(255,240,215,.6)'; h.fill(oval(12, -9, 6, 10)); } }); card(g, 'M-16 1 C-14 -4 0 -4 4 1 C3 4 -14 4 -16 1Z', '#a87a4e', { shadow: 0.25 }); card(g, 'M8 -10 C12 -6 12 0 16 2 C12 4 8 3 6 1Z', hare, { shadow: 0.25 }); });
+  make('hare.head', 34, 30, 13, 18, (g) => { card(g, 'M-9 -2 C-8 -11 4 -13 11 -7 C16 -3 17 1 14 4 C8 8 -8 8 -9 -2Z', hare, { inside: (h) => { h.fillStyle = 'rgba(255,240,215,.7)'; h.fill(oval(12, 4, 6, 4)); } }); g.fillStyle = '#20110f'; g.fill(oval(3, -4, 2.3, 2.6)); g.fillStyle = '#fff'; g.fill(oval(3.8, -5, 0.8)); g.fillStyle = '#6b3b30'; g.fill(oval(14.4, 0, 1.4, 1.1)); });
+  for (const n of ['N', 'F']) make('hare.ear' + n, 16, 42, 8, 38, (g) => card(g, 'M-3 1 C-7 -14 -5 -30 1 -35 C6 -28 6 -12 3 1Z', n === 'N' ? hare : '#96693f', { inside: (h) => { h.fillStyle = 'rgba(232,170,140,.6)'; h.fill(oval(0.5, -17, 2, 12)); } }));
+}
+paint();
+
+// ---- joints -----------------------------------------------------------------------------------------------------------
+const turn = (vx, vy) => Math.atan2(-vx, vy); // the angle at which a part that hangs down points along (vx, vy)
+function knee(ax, ay, tx, ty, l1, l2, side) { // two bones from a to t; side: to which side the joint between them bends
+  let dx = tx - ax, dy = ty - ay, d = Math.hypot(dx, dy) || 0.001; const most = l1 + l2 - 0.4, least = Math.abs(l1 - l2) + 3;
+  if (d > most) { dx *= most / d; dy *= most / d; d = most; } else if (d < least) { dx *= least / d; dy *= least / d; d = least; }
+  const a = Math.atan2(dy, dx), b = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1)) * side;
+  const kx = ax + Math.cos(a + b) * l1, ky = ay + Math.sin(a + b) * l1;
+  return [kx, ky, ax + dx, ay + dy];
+}
+function hang(g, name, x, y, a, sx = 1) { g.save(); g.translate(x, y); g.rotate(a); if (sx !== 1) g.scale(sx, 1); put(g, part(name)); g.restore(); }
+function bones(g, up, low, ax, ay, [kx, ky, tx, ty], lowFirst) {
+  const draw = [() => hang(g, up, ax, ay, turn(kx - ax, ky - ay)), () => hang(g, low, kx, ky, turn(tx - kx, ty - ky))];
+  if (lowFirst) draw.reverse(); for (const f of draw) f();
+}
+
+const HIP = { x: 9, y: -5, vx: -0.8, vy: 0.6 }; // where the sword hangs, and the way it points
+
+// A person. p: the pose as it is just now (poses.mjs), face: what his face does, m: what he carries, light: how much his chest glows.
+function drawPerson(g, who, p, m = {}) {
+  const b = BODY[who], c = Math.cos(p.lean), s = Math.sin(p.lean), hx = p.hx, hy = -p.hy;
+  const on = (x, y) => [hx + x * c - y * s, hy + x * s + y * c]; // a point of the body
+  const [sx, sy] = on(b.shX, -b.torso + 9 + p.sh), fsx = sx + 7 * c, fsy = sy + 7 * s;
+  const knight = who === 'anselm', skirt = who === 'hedwig';
+  let nx = sx + p.nx, ny = sy + p.ny, blade = null; // the near hand, and the sword
+  if (knight) {
+    const [mx, my] = on(HIP.x, HIP.y), a = Math.atan2(HIP.vy, HIP.vx) + p.lean * 0.6, d = p.draw * 46, qx = mx - Math.cos(a) * d, qy = my - Math.sin(a) * d;
+    // on the hilt: the hand goes to the sword. in the hand: the sword goes with the hand
+    const hold = p.hilt; nx = lerp(nx, qx - Math.cos(a) * 6, hold * (1 - p.free)); ny = lerp(ny, qy - Math.sin(a) * 6, hold * (1 - p.free));
+    const arm = knee(sx, sy, nx, ny, b.up, b.fore + 5, 1); nx = arm[2]; ny = arm[3];
+    const free = a + (p.sa - a) * p.free;
+    blade = { x: lerp(qx, nx + Math.cos(p.sa) * 5, p.free), y: lerp(qy, ny + Math.sin(p.sa) * 5, p.free), a: free, mx, my, sa: a };
+  }
+  const far = knee(fsx, fsy, fsx + p.fx, fsy + p.fy, b.up, b.fore + 5, 1), near = knee(sx, sy, nx, ny, b.up, b.fore + 5, 1);
+  const sword = () => hang(g, m.bent && p.free > 0.5 ? 'swordBent' : 'sword', blade.x, blade.y, turn(Math.cos(blade.a), Math.sin(blade.a)));
+  const leg = (n, x, y, pitch) => { const j = n === 'N' ? on(-3, 0) : on(6, 0), t = knee(j[0], j[1], x, -y - 9 - Math.max(0, Math.sin(pitch)) * 9, b.thigh, b.shin - 4, -1); hang(g, `${who}.${knight && m.wet ? 'wet' : 'boot'}${n}`, t[2], t[3], pitch); bones(g, `${who}.thigh${n}`, `${who}.shin${n}`, j[0], j[1], t, true); };
+
+  const farArm = () => bones(g, `${who}.upF`, `${who}.foreF`, fsx, fsy, far);
+  if (!p.farOver) farArm();
+  leg('F', p.ffx, p.ffy, p.ffp); 
+  if (knight) { const [cx, cy] = on(-9, -b.torso + 5 + p.sh * 0.6); hang(g, 'anselm.cape', cx, cy, p.lean * 0.45 + p.cape, 1); }
+  leg('N', p.nfx, p.nfy, p.nfp);
+  if (skirt) hang(g, 'hedwig.skirt', hx, hy + 2, p.sway || 0);
+  g.save(); g.translate(hx, hy); g.rotate(p.lean); const br = 1 + p.breath * 0.035; g.scale(br, 1 + p.breath * 0.014); put(g, part(`${who}.torso`));
+  if (m.glow > 0.01) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = m.glow; g.drawImage(m.light.c, -34, -92, 76, 84); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; }
+  if (m.flower && knight) drawFlower(g, 8, -60, 0.35, 1.45); g.restore();
+  if (knight) { if (p.free < 0.02 && !m.gone) sword(); hang(g, 'scabbard', blade.mx, blade.my, turn(Math.cos(blade.sa), Math.sin(blade.sa))); }
+  const [ax, ay] = on(b.neckX, -b.torso + 1 + p.sh * 0.75);
+  g.save(); g.translate(ax, ay); g.rotate(p.lean * 0.4 + p.head); head(g, who, p, m); g.restore();
+  if (p.farOver) farArm();
+  if (knight && p.free >= 0.02 && !m.gone) sword();
+  if (m.hold) { g.save(); g.translate(near[2], near[3]); m.hold(g); g.restore(); }
+  bones(g, `${who}.upN`, `${who}.foreN`, sx, sy, near);
+  return { hand: [near[2], near[3]], farHand: [far[2], far[3]], head: [ax, ay], chest: on(4, -50), shoulder: [sx, sy] };
+}
+
+function head(g, who, p, m) {
+  const b = BODY[who]; put(g, part(`${who}.head`));
+  if (who === 'anselm' && p.flush > 0.02) { g.globalAlpha = 0.72 * clamp(p.flush); put(g, part('anselm.hot')); g.globalAlpha = 1; }
+  const both = clamp(p.eye * (1 - (m.blink || 0)), 0, 1.5);
+  for (const [i, [x, y, r]] of b.eyes.entries()) { const open = m.wink && i ? 0 : both, lids = 1 - Math.min(1, open); // the eye, the lid that comes down over it, the brow
+    const ry = r * (open > 1 ? 0.95 + (open - 1) * 0.55 : 0.95), rx = r * (open > 1 ? 0.95 + (open - 1) * 0.2 : 0.95);
+    if (open > 0.12) {
+      g.save(); g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, TAU); g.fillStyle = '#fffaf0'; g.fill(); g.clip();
+      const px = x + p.gx * r * 0.45, py = y + p.gy * r * 0.45, pr = r * (open > 1 ? 0.42 : 0.52); g.fillStyle = '#2a1712'; g.beginPath(); g.arc(px, py, pr, 0, TAU); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(px + pr * 0.35, py - pr * 0.4, pr * 0.3, 0, TAU); g.fill();
+      if (lids > 0) { g.fillStyle = b.lid; g.fillRect(x - r * 2, y - ry * 1.1, r * 4, ry * 2.2 * lids * 0.92); g.strokeStyle = 'rgba(90,40,25,.7)'; g.lineWidth = 1.1; g.beginPath(); g.moveTo(x - r * 1.2, y - ry * 1.1 + ry * 2.2 * lids * 0.92); g.lineTo(x + r * 1.2, y - ry * 1.1 + ry * 2.2 * lids * 0.92); g.stroke(); }
+      g.restore(); g.strokeStyle = 'rgba(80,36,24,.75)'; g.lineWidth = 0.9; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, TAU); g.stroke();
+    } else { g.strokeStyle = 'rgba(80,36,24,.9)'; g.lineWidth = 1.7; g.beginPath(); g.moveTo(x - r, y + 0.5); g.quadraticCurveTo(x, y + r * 0.75, x + r, y + 0.5); g.stroke(); }
+    const by = y - r - 3.4 - p.brow * 4.4, tilt = p.frown * 3.6 * (i ? -1 : 1); // brow up: startled; frown: drawn together
+    g.strokeStyle = b.brow; g.lineWidth = who === 'hedwig' ? 2.2 : 3.4; g.beginPath(); g.moveTo(x - r - 1, by - tilt * 0.9 + 1); g.quadraticCurveTo(x, by - 2.2, x + r + 1, by + tilt * 0.9 + 1); g.stroke();
+  }
+  const [mx, my] = b.mouth, o = clamp(p.mouth);
+  if (o > 0.06) { g.fillStyle = '#4a1518'; g.beginPath(); g.ellipse(mx + 1, my + 2 + o * 2, 5 + o * 1.5, 1.4 + o * 5, 0, 0, TAU); g.fill(); g.fillStyle = '#b3423f'; g.beginPath(); g.ellipse(mx + 1, my + 4.4 + o * 4.6, 3.4, o * 1.8, 0, 0, TAU); g.fill(); }
+  else if (who !== 'anselm') { g.strokeStyle = who === 'veit' ? '#e0a080' : '#7a3328'; g.lineWidth = 1.7; g.beginPath(); g.moveTo(mx - 5, my + 1 - p.smile * 1.6); g.quadraticCurveTo(mx + 1, my + 1 + p.smile * 4, mx + 7, my - p.smile * 1.6); g.stroke(); }
+  if (who === 'anselm') { const up = p.tache; hang(g, 'anselm.tacheF', 21, -17, -up * 0.5); hang(g, 'anselm.tacheN', 19, -17, up * 0.5); hang(g, 'anselm.nose', 21, -25, 0); if (p.flush > 0.02) { g.globalAlpha = 0.72 * clamp(p.flush); hang(g, 'anselm.noseHot', 21, -25, 0); g.globalAlpha = 1; } if (p.smile > 0.3 && o < 0.06) { g.strokeStyle = 'rgba(122,51,40,.8)'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(11, -7.5); g.quadraticCurveTo(17, -7.5 + p.smile * 4, 24, -8.5); g.stroke(); } }
+  else hang(g, `${who}.nose`, who === 'jost' ? 18 : 17, who === 'jost' ? -24 : -23, 0);
+  if (m.hat) hang(g, 'hat', who === 'veit' ? 5 : 8, who === 'veit' ? -46 : -53, m.hatTilt || -0.08);
+  if (m.headFlower) drawFlower(g, 2, -62, -0.3, 1.4);
+}
+
+function drawFlower(g, x, y, a = 0, k = 1) {
+  g.save(); g.translate(x, y); g.rotate(a); g.scale(k, k); g.strokeStyle = '#4f7a3c'; g.lineWidth = 2.2; g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(2, 9, -1, 17); g.stroke();
+  g.fillStyle = 'rgba(30,10,20,.3)'; g.beginPath(); g.arc(0.8, 1.6, 7, 0, TAU); g.fill();
+  for (let i = 0; i < 5; i++) { const q = (i / 5) * TAU; g.fillStyle = i % 2 ? '#f4c33f' : '#ffd866'; g.beginPath(); g.ellipse(Math.cos(q) * 4.6, Math.sin(q) * 4.6, 4.2, 3.2, q, 0, TAU); g.fill(); }
+  g.fillStyle = '#8a4a1c'; g.beginPath(); g.arc(0, 0, 2.7, 0, TAU); g.fill(); g.restore();
+}
+
+// p: {walk, neck, head, sit, tail, leap, chew}; the root lies between the feet
+function drawGoat(g, p) {
+  const y = -44 + p.sit * 14 + p.crouch * 6, tilt = -p.sit * 0.42 + p.pitch;
+  const c = Math.cos(tilt), s = Math.sin(tilt), on = (x, h) => [x * c - h * s, y + x * s + h * c];
+  const leg = (n, x, ph, back) => { const [jx, jy] = on(x, 6), sw = p.walk, a = p.phase + ph, fx = x + Math.sin(a) * 11 * sw + p.leap * (back ? -16 : 15) + p.sit * (back ? 12 : 0) + (p.paw && !back && n === 'N' ? 6 + Math.sin(p.paw * 9) * 9 : 0), fy = -Math.max(0, Math.cos(a)) * 7 * sw - p.leap * (back ? 6 : 16) - (p.paw && !back && n === 'N' ? 5 + Math.max(0, Math.cos(p.paw * 9)) * 6 : 0), t = knee(jx, jy, fx, fy - 5, 18, 17, back ? 1 : -1); bones(g, 'goat.leg' + n, 'goat.shin' + n, jx, jy, t, true); };
+  leg('F', -22, Math.PI, true); leg('F', 22, 0, false);
+  { const [tx, ty] = on(-34, -10); hang(g, 'goat.tail', tx, ty, p.tail); }
+  g.save(); g.translate(0, y); g.rotate(tilt); put(g, part('goat.body')); g.restore();
+  leg('N', -26, 0, true); leg('N', 26, Math.PI, false);
+  const [nx, ny] = on(26, -10); hang(g, 'goat.neck', nx, ny, p.neck);
+  const hx = nx + Math.sin(p.neck) * 27, hy = ny - Math.cos(p.neck) * 27; 
+  { const bx = nx + Math.sin(p.neck) * 9 + 5, by = ny - Math.cos(p.neck) * 9 + 6; line(g, `M${bx - 13} ${by - 7} Q${bx - 4} ${by} ${bx + 1} ${by - 5}`, '#7d2f28', 3); hang(g, 'bell', bx - 3, by - 2, Math.sin(p.phase * 2) * 0.3 * p.walk); }
+  hang(g, 'goat.head', hx, hy, p.head);
+  if (p.chew) { const jx = hx + Math.cos(p.head) * 25 - Math.sin(p.head) * 11, jy = hy + Math.sin(p.head) * 25 + Math.cos(p.head) * 11, a = Math.sin(p.chew * 7) * 0.35; line(g, `M${jx} ${jy} q6 ${2 + a * 6} 11 ${-3 + a * 9}`, '#6f9a45', 1.8); }
+  return [hx, hy];
+}
+
+function drawHare(g, p) { // p: {up, ears, hop, head}
+  g.save(); g.translate(0, -p.up * 5); g.rotate(-p.up * 0.35 - p.hop * 0.15); put(g, part('hare.body')); g.restore();
+  const x = 11 - p.up * 6, y = -28 - p.up * 15; hang(g, 'hare.earF', x - 5, y - 8, -0.1 - (1 - p.ears) * 0.9); hang(g, 'hare.head', x, y, p.head); hang(g, 'hare.earN', x - 2, y - 8, 0.08 - (1 - p.ears) * 1.1);
+}
+return { parts, part, BODY, knee, drawPerson, head, drawFlower, drawGoat, drawHare };
+})();
+
+const in_stage = (() => {
+// The paper theatre: layers of cut card with a lamp behind them. Everything that stands still is painted once.
+const { C } = in_constants;
+const { card, clamp, ease, glowOf, lerp, line, oval, P, paper, pin, put, reseed, rnd, sprite, TAU } = in_paper;
+const { Body, doings } = in_poses;
+const { drawFlower, drawGoat, drawHare, drawPerson, head: drawHead, knee, part } = in_puppets;
+const { AT, FEEL, PLACES } = in_story;
+
+const TALL = 330; // the layers are painted this high above the ground, and LOW below it
+const LOW = 70;
+const hue = {
+  dawn: { sky: ['#4a8593', '#d8ac8c', '#ffdda2', '#fff2c8'], far: '#d3a08a', hill: '#9c8d86', wood: ['#5d8078', '#4a6b68', '#83917a'], path: '#cb9a5e', earth: '#6b4a36', grass: '#6f8450', water: '#6f9c9f' },
+  day: { sky: ['#4f9aa6', '#9fcdbd', '#f4ecc0', '#fff8d8'], far: '#a5c4a4', hill: '#7ea57c', wood: ['#4f8060', '#3f6c54', '#75935a'], path: '#cba262', earth: '#6d5032', grass: '#688a45', water: '#5fa6ab' },
+  dusk: { sky: ['#33315c', '#8a4c74', '#f0885c', '#ffd08a'], far: '#94607c', hill: '#694c70', wood: ['#46395c', '#382e4e', '#5a4260'], path: '#94644e', earth: '#432d38', grass: '#4d4650', water: '#4a5078' },
+};
+const SPAN = { dawn: [-60, 1120], day: [820, 2050], dusk: [1710, 2530] }; // where the camera is while it is this part of the day
+const wavy = (x, a, b, c) => Math.sin(x / a) * 0.5 + Math.sin(x / b + 1.7) * 0.32 + Math.sin(x / c + 4) * 0.18;
+const FAR = 0.1, HILL = 0.27, WOOD = 0.55;
+
+function strip(part, f, h, paint) { // a layer that moves f times as fast as the ground, as wide as this part of the day needs it
+  const [a, b] = SPAN[part], x0 = a * f, w = C.W + (b - a) * f; const s = sprite(w, h + 4, -x0, h, (g) => paint(g, x0, x0 + w)); s.f = f; return s;
+}
+const hillPath = (x0, x1, y) => { const p = new Path2D(); p.moveTo(x0 - 9, 60); for (let x = x0 - 9; x <= x1 + 12; x += 6) p.lineTo(x, y(x)); p.lineTo(x1 + 12, 60); p.closePath(); return p; };
+
+function tree(g, x, y, r, tones, kind) {
+  card(g, `M${x - r * 0.09} ${y + 4} L${x - r * 0.05} ${y - r * 1.4} L${x + r * 0.05} ${y - r * 1.4} L${x + r * 0.1} ${y + 4}Z`, tones[1], { shadow: 0.2 });
+  if (kind === 1) { for (const [k, q] of [[1, 0], [0.76, 0.8], [0.5, 1.5]]) card(g, `M${x - r * 0.62 * k} ${y - r * (0.7 + q)} C${x - r * 0.3 * k} ${y - r * (0.62 + q)} ${x + r * 0.3 * k} ${y - r * (0.62 + q)} ${x + r * 0.62 * k} ${y - r * (0.7 + q)} L${x} ${y - r * (1.9 + q * 0.95)}Z`, tones[0], { shadow: 0.25 }); return; }
+  for (const [dx, dy, k, c] of [[-0.42, -1.35, 0.55, 1], [0.44, -1.4, 0.52, 1], [0, -1.85, 0.7, 0], [-0.1, -1.3, 0.52, 2]]) card(g, oval(x + dx * r, y + dy * r, k * r, k * r * 0.86), tones[c], { shadow: 0.28 });
+}
+
+const kept = {}; // pictures by name; a function until it is first needed
+const keep = (name, f) => { kept[name] = f; };
+const got = (name) => (typeof kept[name] === 'function' ? (kept[name] = kept[name]()) : kept[name]);
+const todo = () => Object.keys(kept).find((n) => typeof kept[n] === 'function');
+const paintNext = () => { const n = todo(); if (n) got(n); return !!n; };
+
+let H = 839, S = 503, GY = 445;
+const stageSize = () => ({ H, S, GY });
+
+function layout(height) { // paints for a glass that is this many points high
+  H = height; S = Math.round(H * 0.6); GY = S - 60;
+  for (const [name, c] of Object.entries(hue)) {
+    keep('sky.' + name, () => sprite(C.W, S, 0, 0, (g) => {
+      const f = g.createLinearGradient(0, 20, 0, GY - 20); c.sky.forEach((q, i) => f.addColorStop([0, 0.42, 0.82, 1][i], q)); g.fillStyle = f; g.fillRect(0, 0, C.W, S);
+      const [sx, sy, r] = name === 'dawn' ? [300, GY - 150, 34] : name === 'day' ? [96, GY - 292, 30] : [318, GY - 122, 40];
+      for (const [k, a] of [[3.4, 0.12], [2.3, 0.18], [1.55, 0.26]]) card(g, oval(sx, sy, r * k), `rgba(255,240,190,${a})`, { shadow: 0, edge: 0.05 });
+      card(g, oval(sx, sy, r), name === 'dusk' ? '#ffe0a0' : '#fff6d2', { shadow: 0.06, edge: 0.2 });
+      if (name === 'dusk') for (let i = 0, _ = reseed(5); i < 16; i++) { const x = 20 + rnd() * 370, y = 50 + rnd() * 130; g.fillStyle = `rgba(255,244,210,${0.35 + rnd() * 0.5})`; g.fill(oval(x, y, 0.8 + rnd())); }
+    }));
+    keep('far.' + name, () => strip(name, FAR, 220, (g, a, b) => { card(g, hillPath(a, b, (x) => -112 - wavy(x, 41, 19, 97) * 46), c.far, { shadow: 0.22 }); card(g, hillPath(a, b, (x) => -78 - wavy(x + 300, 53, 23, 71) * 34), mix(c.far, c.hill, 0.45), { shadow: 0.25 }); }));
+    keep('hill.' + name, () => strip(name, HILL, 200, (g, a, b) => {
+      card(g, hillPath(a, b, (x) => -50 - wavy(x, 83, 37, 151) * 30), c.hill, { shadow: 0.3 });
+      for (let i = Math.floor(a / 46); i < b / 46 + 1; i++) { reseed(i * 97 + 50021); rnd(); if (rnd() < 0.62) tree(g, i * 46 + rnd() * 30, -46 - wavy(i * 46, 83, 37, 151) * 30 + 8, 11 + rnd() * 9, [mix(c.hill, c.wood[0], 0.55), mix(c.hill, c.wood[1], 0.55), mix(c.hill, c.wood[2], 0.45)], rnd() < 0.5 ? 1 : 0); }
+    }));
+    keep('wood.' + name, () => strip(name, WOOD, 290, (g, a, b) => {
+      card(g, hillPath(a, b, (x) => -16 - wavy(x, 61, 29, 113) * 9), c.wood[2], { shadow: 0.3 });
+      for (let i = Math.floor(a / 118); i < b / 118 + 1; i++) { reseed(i * 131 + 70001); rnd(); if (rnd() < 0.74) tree(g, i * 118 + rnd() * 70, -8, 44 + rnd() * 34, c.wood, rnd() < 0.38 ? 1 : 0); else for (let k = 0; k < 3; k++) card(g, oval(i * 118 + k * 22 + rnd() * 12, -16, 17 + rnd() * 9, 13 + rnd() * 5), c.wood[k % 3]); }
+    }));
+    keep('road.' + name, () => { const [a, b] = SPAN[name], w = C.W + b - a; const s = sprite(w, LOW + 16, -a, 14, (g) => {
+      const gap = (x) => { const [l, r] = AT.stream; return x > l && x < r ? Math.min(1, Math.min(x - l, r - x) / 16) : 0; };
+      const top = (x) => -4 - wavy(x, 47, 21, 90) * 1.6 + gap(x) * 62, road = new Path2D(); road.moveTo(a - 9, LOW + 9); for (let x = a - 9; x < a + w + 12; x += 4) road.lineTo(x, top(x)); road.lineTo(a + w + 12, LOW + 9); road.closePath();
+      if (AT.stream[1] > a && AT.stream[0] < a + w) { g.fillStyle = mix(c.earth, '#1c1018', 0.45); g.fillRect(AT.stream[0], 2, AT.stream[1] - AT.stream[0], 60); g.fillStyle = c.water; g.fillRect(AT.stream[0], 32, AT.stream[1] - AT.stream[0], 60); for (let i = 0; i < 12; i++) { reseed(i + 40); rnd(); const x = AT.stream[0] + 20 + rnd() * (AT.stream[1] - AT.stream[0] - 60); line(g, `M${x} ${37 + rnd() * 14} q9 -3 18 0`, 'rgba(255,255,255,.4)', 1.4); } }
+      card(g, road, c.earth, { shadow: 0.4, inside: (h) => {
+        const way = new Path2D(); way.moveTo(a - 9, 20); for (let x = a - 9; x < a + w + 12; x += 6) way.lineTo(x, top(x) - 1); for (let x = a + w + 12; x > a - 9; x -= 6) way.lineTo(x, top(x) + 15 + wavy(x, 31, 17, 70) * 2); way.closePath(); card(h, way, c.path, { shadow: 0.3 });
+        for (let i = 0; i < w / 22; i++) { const x = a + rnd() * w; if (gap(x)) continue; card(h, oval(x, 3 + rnd() * 6, 1.5 + rnd() * 3, 1 + rnd() * 1.4), mix(c.path, '#fff4d8', 0.3), { shadow: 0.25, edge: 0.3 }); }
+      } });
+    }); return s; });
+    keep('front.' + name, () => { const [a, b] = SPAN[name], w = C.W + b - a; return sprite(w, 60, -a, 36, (g) => { for (let i = Math.floor(a / 15); i < (a + w) / 15; i++) { const x = i * 15; if (x > AT.stream[0] - 12 && x < AT.stream[1] + 2) continue; reseed(i * 53 + 90001); rnd(); const h = 9 + rnd() * 15, l = rnd() * 8 - 4; card(g, `M${x - 8} 26 C${x - 6} 10 ${x - 4 + l} ${20 - h} ${x - 6 + l} ${17 - h} C${x - 1} ${22 - h * 0.6} ${x} 12 ${x + 1} 20 C${x + 2} 8 ${x + 6 + l} ${20 - h * 0.8} ${x + 9 + l} ${16 - h * 0.7} C${x + 7} 8 ${x + 9} 16 ${x + 11} 26Z`, i % 3 ? c.grass : mix(c.grass, c.earth, 0.4), { shadow: 0.35, edge: 0.3 }); } }); });
+  }
+  keep('cloud', () => sprite(130, 60, 65, 40, (g) => { card(g, 'M-56 8 C-60 -6 -44 -14 -34 -9 C-32 -26 -8 -32 2 -18 C12 -28 34 -22 34 -8 C48 -14 60 -2 54 8Z', '#fff2dc', { shadow: 0.2, edge: 0.5 }); }));
+  // the frame of the theatre, with the light of the stage on its inner edge
+  keep('frame', () => sprite(C.W, S + 40, 0, 0, (g) => {
+    const p = P(`M-20 -20 L432 -20 L432 ${S + 40} L-20 ${S + 40}Z M9 ${S - 18} C130 ${S - 4} 282 ${S - 4} 403 ${S - 18} L403 78 C398 48 372 40 340 38 C300 35 262 24 206 24 C150 24 112 35 72 38 C40 40 14 48 9 78Z`);
+    g.save(); g.shadowColor = 'rgba(10,3,8,.75)'; g.shadowBlur = 16 * g.q; g.shadowOffsetY = 4 * g.q; g.fillStyle = '#2b1016'; g.fill(p, 'evenodd'); g.restore();
+    g.save(); g.clip(p, 'evenodd'); const f = g.createLinearGradient(0, 0, 0, S + 30); f.addColorStop(0, '#3b151c'); f.addColorStop(0.9, '#2c0f16'); f.addColorStop(1, '#210b11'); g.fillStyle = f; g.fillRect(-20, -20, 460, S + 70); g.lineWidth = 3; g.strokeStyle = 'rgba(255,190,120,.5)'; g.stroke(p); g.restore();
+    for (let i = 0; i < 6; i++) { const x = 9 + i * 65.8, mid = Math.abs(i - 2.5), y = 30 + mid * 5; card(g, `M${x - 1} -10 H${x + 67} V${y + 6} C${x + 58} ${y + 34} ${x + 8} ${y + 34} ${x - 1} ${y + 6}Z`, '#7c2a2c', { shadow: 0.6, drop: 4, blur: 9, edge: 0.25, inside: (h) => { for (let q = 0; q < 5; q++) line(h, `M${x + 33} -12 C${x + 6 + q * 13} 10 ${x + 8 + q * 12.5} ${y} ${x + 10 + q * 12} ${y + 30}`, q % 2 ? 'rgba(255,150,110,.16)' : 'rgba(30,2,10,.35)', 6); line(h, `M${x - 1} ${y + 6} C${x + 8} ${y + 34} ${x + 58} ${y + 34} ${x + 67} ${y + 6}`, '#d79a4a', 5); } }); }
+    g.globalCompositeOperation = 'destination-out'; const o = g.createLinearGradient(0, S - 8, 0, S + 34); o.addColorStop(0, 'rgba(0,0,0,0)'); o.addColorStop(1, 'rgba(0,0,0,1)'); g.fillStyle = o; g.fillRect(-20, S - 8, 460, 60); g.globalCompositeOperation = 'source-over';
+  }));
+  keep('lamp', () => glowOf(260, [[0, 'rgba(255,232,170,.95)'], [0.35, 'rgba(255,205,130,.45)'], [1, 'rgba(255,170,90,0)']]));
+  keep('hot', () => sprite(C.W, S, 0, 0, (g) => { const f = g.createRadialGradient(C.W * 0.42, GY - 110, 90, C.W * 0.5, GY - 120, 330); f.addColorStop(0, 'rgba(210,40,20,0)'); f.addColorStop(1, 'rgba(200,24,14,.5)'); g.fillStyle = f; g.fillRect(0, 0, C.W, S); }, 0.25));
+  keep('cool', () => sprite(C.W, S, 0, 0, (g) => { const f = g.createRadialGradient(C.W * 0.42, GY - 110, 60, C.W * 0.5, GY - 120, 330); f.addColorStop(0, 'rgba(255,236,180,.16)'); f.addColorStop(1, 'rgba(40,110,130,.34)'); g.fillStyle = f; g.fillRect(0, 0, C.W, S); }, 0.25));
+  props(); inn(); night();
+}
+function mix(a, b, t) { const v = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)), [p, q] = [v(a), v(b)]; return '#' + p.map((x, i) => Math.round(lerp(x, q[i], t)).toString(16).padStart(2, '0')).join(''); }
+
+function props() {
+  const wood = '#8a623c', woodDark = '#5f412a';
+  keep('milestone', () => sprite(60, 92, 30, 84, (g) => { card(g, 'M-20 3 C-22 -30 -20 -66 -10 -74 C-3 -79 8 -78 14 -70 C21 -58 21 -20 20 3Z', '#a9a295', { inside: (h) => { line(h, 'M-12 -10 C-12 -30 -12 -50 -6 -64', 'rgba(60,50,60,.25)', 5); h.fillStyle = 'rgba(90,120,70,.55)'; h.fill(oval(12, -2, 15, 9)); h.fill(oval(-18, -40, 6, 14)); } }); }));
+  keep('stone', () => sprite(76, 46, 38, 40, (g) => card(g, 'M-32 4 C-36 -16 -26 -34 -4 -36 C16 -38 32 -26 32 4Z', '#a39c90', { inside: (h) => { h.fillStyle = 'rgba(90,120,70,.5)'; h.fill(oval(20, -4, 16, 9)); } })));
+  keep('snail', () => sprite(30, 20, 14, 17, (g) => { card(g, 'M-12 0 C-6 -4 6 -4 9 -9 C11 -12 14 -9 13 -5 C12 -1 8 1 -12 1Z', '#d9b98a'); line(g, 'M11 -9 L13 -14 M9 -9 L9 -14', '#d9b98a', 1.2); card(g, oval(-1, -7, 6.5), '#b0653c', { inside: (h) => line(h, 'M-1 -7 c3 -1 3 4 -1 4 c-6 0 -5 -8 1 -8', '#6d3520', 1.3) }); }));
+  keep('shroom', () => sprite(44, 34, 20, 30, (g) => { for (const [x, k] of [[-9, 0.8], [8, 1.1]]) { card(g, `M${x - 3 * k} 2 L${x - 2 * k} ${-12 * k} L${x + 2 * k} ${-12 * k} L${x + 3 * k} 2Z`, '#efe3c8'); card(g, `M${x - 10 * k} ${-11 * k} C${x - 9 * k} ${-24 * k} ${x + 9 * k} ${-24 * k} ${x + 10 * k} ${-11 * k}Z`, '#b5502f', { inside: (h) => { h.fillStyle = '#fff0d8'; h.fill(oval(x - 3 * k, -16 * k, 1.6 * k)); h.fill(oval(x + 4 * k, -14 * k, 1.4 * k)); } }); } }));
+  // the bridge: posts and a rail behind him, the beam in front of him
+  const [l, r] = AT.stream, w = r - l + 60;
+  keep('bridgeBack', () => sprite(w, 90, 30, 78, (g) => { for (let x = 0; x <= r - l; x += (r - l) / 3) card(g, `M${x - 4} 6 L${x - 3} -56 L${x + 4} -57 L${x + 5} 6Z`, woodDark); card(g, `M-14 -44 C60 -36 ${r - l - 60} -36 ${r - l + 14} -46 L${r - l + 14} -39 C${r - l - 60} -29 60 -29 -14 -37Z`, wood, { inside: grainy(-20, r - l + 20, -44) }); }));
+  for (let i = 0; i < 8; i++) keep('plank' + i, () => sprite((r - l + 44) / 8 + 6, 18, 3, 5, (g) => { const q = (r - l + 44) / 8; card(g, `M1 -2 L${q - 1} -1.5 L${q - 1.5} 7 L0.5 7.5Z`, i % 2 ? wood : '#97704a', { shadow: 0.45, inside: grainy(0, q, 0) }); g.fillStyle = 'rgba(30,15,10,.7)'; g.fill(oval(5, 2.5, 1)); g.fill(oval(q - 5, 2.5, 1)); }));
+  keep('bridgeFront', () => sprite(w, 60, 30, 8, (g) => { for (const x of [16, (r - l) / 2, r - l - 16]) card(g, `M${x - 6} 6 L${x - 5} 50 L${x + 5} 50 L${x + 6} 6Z`, woodDark); card(g, `M-20 6 C60 12 ${r - l - 60} 12 ${r - l + 20} 6 L${r - l + 20} 15 C${r - l - 60} 21 60 21 -20 15Z`, woodDark, { inside: grainy(-20, r - l + 20, 9) }); }));
+  // the cart
+  keep('cart', () => sprite(200, 110, 100, 84, (g) => { card(g, 'M-92 -36 L58 -40 L66 -28 L-92 -24Z', woodDark); card(g, 'M-34 -78 L70 -78 L62 -34 L-28 -34Z', wood, { inside: (h) => { for (const y of [-67, -56, -45]) line(h, `M-40 ${y} L72 ${y}`, 'rgba(50,25,15,.6)', 1.6); grainy(-40, 72, -56)(h); } }); for (const x of [-22, 18, 56]) card(g, `M${x - 3} -82 L${x + 4} -82 L${x + 2} -30 L${x - 3} -30Z`, woodDark); card(g, 'M-30 -78 C-20 -98 14 -92 24 -84 C40 -98 62 -90 66 -78Z', '#d8b762', { inside: (h) => { for (let i = 0; i < 26; i++) { const x = -28 + i * 3.7; line(h, `M${x} -78 l${(i % 5) - 2} -16`, 'rgba(120,80,20,.4)', 1.2); } } }); pin(g, 18, -30, 3.4); }));
+  keep('wheel', () => sprite(76, 76, 38, 38, (g) => { const rim = new Path2D(); rim.arc(0, 0, 32, 0, TAU); rim.arc(0, 0, 25, 0, TAU, true); for (let i = 0; i < 8; i++) { g.save(); g.rotate((i / 8) * TAU); card(g, 'M-2.4 -4 L-2 -27 L2 -27 L2.4 -4Z', wood, { shadow: 0.25 }); g.restore(); } card(g, rim, woodDark); card(g, oval(0, 0, 7), wood); pin(g, 0, 0, 2.4); }));
+  keep('plank', () => sprite(24, 118, 12, 12, (g) => card(g, 'M-7 -6 L7 -7 L6 96 L-6 97Z', '#b98a55', { inside: (h) => { line(h, 'M-3 -4 L-2 94 M3 0 L2 90', 'rgba(80,45,20,.4)', 1.2); } })));
+  keep('plankHalf', () => sprite(24, 66, 12, 12, (g) => card(g, 'M-7 -6 L7 -7 L6.5 40 L3 34 L1 46 L-2 36 L-5 44Z', '#b98a55', { inside: (h) => line(h, 'M-2 -4 L-1 40', 'rgba(80,45,20,.4)', 1.2) })));
+}
+const grainy = (x0, x1, y) => (h) => { for (let i = 0; i < (x1 - x0) / 14; i++) { const x = x0 + i * 14 + rnd() * 8, q = y + rnd() * 8 - 2; line(h, `M${x} ${q} q8 ${rnd() * 3 - 1.5} 16 0`, 'rgba(50,25,15,.32)', 1); } };
+
+function inn() {
+  const [a, b] = AT.house, w = b - a, beam = '#4a3040', wall = '#c9a27c', d = AT.door - a, top = GY - 20;
+  keep('house', () => sprite(w + 30, top + 40, 15, top + 20, (g) => { // the front, with a hole for the door and one lit window
+    card(g, P(`M0 4 L0 -300 L${w} -300 L${w} 4 L${d + 34} 4 L${d + 34} -168 L${d - 34} -168 L${d - 34} 4Z`), wall, { shadow: 0.4 });
+    for (const [x, y, ww, h] of [[0, -300, 11, 304], [w - 11, -300, 11, 304], [0, -196, w, 10], [d - 45, -178, 11, 182], [d + 34, -178, 11, 182], [d - 45, -180, 90, 12], [262, -186, 9, 190]]) card(g, `M${x} ${y} h${ww} v${h} h${-ww}Z`, beam, { shadow: 0.3 });
+    card(g, `M12 -286 L66 -200 L76 -200 L22 -286Z`, beam, { shadow: 0.2 });
+    const win = (x, y, ww, h) => { card(g, `M${x - 6} ${y - 6} h${ww + 12} v${h + 12} h${-ww - 12}Z`, beam); g.save(); g.shadowColor = 'rgba(255,190,90,.9)'; g.shadowBlur = 26 * g.q; g.fillStyle = '#ffd98a'; g.fillRect(x, y, ww, h); g.restore(); line(g, `M${x + ww / 2} ${y} v${h} M${x} ${y + h / 2} h${ww}`, beam, 3.4); };
+    win(196, -146, 50, 62); win(50, -274, 36, 44); win(286, -146, 44, 62); win(186, -274, 40, 44);
+    card(g, `M-14 -290 L${w + 14} -290 L${w + 14} ${-top - 20} L10 ${-top - 20}Z`, '#6b3a40', { shadow: 0.5, inside: (h) => { for (let y = -300, i = 0; y > -top - 20; y -= 15, i++) for (let x = (i % 2) * 11 - 22; x < w + 20; x += 22) line(h, `M${x} ${y} q11 9 22 0`, 'rgba(30,8,20,.4)', 1.6); } });
+    { const x = d - 62; line(g, `M${d - 45} -214 L${x - 36} -214`, '#2b1a24', 4); card(g, `M${x - 34} -208 h40 v34 q-20 9 -40 0Z`, '#d8b26a', { shadow: 0.4 }); card(g, `M${x - 24} -200 h15 v13 c0 5 -15 5 -15 0Z`, '#8f5f3a', { shadow: 0.2 }); line(g, `M${x - 9} -197 c8 0 8 9 0 9`, '#8f5f3a', 2.4); } // her sign: a cup
+  }));
+  keep('door', () => sprite(76, 180, 4, 172, (g) => card(g, 'M0 4 L0 -168 L68 -168 L68 4Z', '#7a4a3a', { inside: (h) => { for (const x of [17, 34, 51]) line(h, `M${x} -170 v176`, 'rgba(40,14,14,.6)', 1.8); for (const y of [-140, -30]) line(h, `M0 ${y} h46`, '#2b1a24', 6); h.fillStyle = '#e8b75a'; h.fill(oval(58, -82, 4.6)); line(h, 'M34 -128 m-8 0 a8 8 0 1 0 16 0 a8 8 0 1 0 -16 0', '#2b1a24', 2); } })));
+  keep('room', () => sprite(w + 24, top + 100, 12, top + 20, (g) => {
+    const f = g.createRadialGradient(w * 0.55, -150, 20, w * 0.5, -140, 330); f.addColorStop(0, '#e9b574'); f.addColorStop(0.55, '#b8764e'); f.addColorStop(1, '#5a2f34'); g.fillStyle = f; g.fillRect(-12, -top - 20, w + 24, top + 24);
+    for (const y of [-300, -340]) card(g, `M-12 ${y} h${w + 24} v14 h${-w - 24}Z`, '#5a3634'); for (const x of [40, 190, 330]) card(g, `M${x} -300 h13 v-90 h-13Z`, '#5a3634');
+    { const x = 22; card(g, `M${x} 0 L${x} -132 C${x} -156 ${x + 74} -156 ${x + 74} -132 L${x + 74} 0Z`, '#8f8580'); g.fillStyle = '#2a1214'; g.fill(P(`M${x + 12} 0 L${x + 12} -92 C${x + 12} -110 ${x + 62} -110 ${x + 62} -92 L${x + 62} 0Z`)); for (const [dx, h, c] of [[-12, 34, '#ff9a3c'], [0, 50, '#ffbe55'], [12, 30, '#ff8a35']]) card(g, `M${x + 37 + dx - 9} -6 C${x + 26 + dx} -20 ${x + 37 + dx} -26 ${x + 37 + dx} ${-h - 6} C${x + 48 + dx} -26 ${x + 48 + dx} -16 ${x + 37 + dx + 9} -6Z`, c, { shadow: 0 }); card(g, `M${x - 10} -152 h94 v12 h-94Z`, '#5a3634'); }
+    card(g, 'M150 -212 h112 v8 h-112Z', '#5a3634'); for (const [x, c, h] of [[160, '#7f9a94', 22], [182, '#c98a4e', 17], [203, '#a7524a', 25], [226, '#d9c79c', 16], [246, '#7f9a94', 20]]) card(g, `M${x - 7} -212 v${-h} h14 v${h}Z`, c, { shadow: 0.25 });
+    card(g, `M${w - 78} 2 v-184 h70 v184Z`, '#4a2a30'); g.fillStyle = '#2a1418'; g.fillRect(w - 70, -174, 56, 176);
+    card(g, `M-12 -2 h${w + 24} v84 h${-w - 24}Z`, '#7a4c38', { inside: (h) => { for (let x = -40; x < w + 40; x += 52) line(h, `M${x + 20} -2 L${x - 6} 60`, 'rgba(40,14,14,.45)', 2); } });
+  }));
+  keep('table', () => sprite(150, 100, 75, 92, (g) => { card(g, 'M-58 -62 L-52 2 L-44 2 L-46 -62Z', '#5a3530'); card(g, 'M58 -62 L52 2 L44 2 L46 -62Z', '#5a3530'); card(g, 'M-68 -72 h136 l3 11 h-142Z', '#8f5f3f', { inside: grainy(-70, 70, -68) }); }));
+  const cup = (g, c) => { card(g, 'M-7 -17 L7 -17 L5.6 0 L-5.6 0Z', c); line(g, 'M6.6 -13 c8 0 7 9 -0.6 9', c, 2.6); g.fillStyle = 'rgba(40,12,12,.6)'; g.fill(oval(0, -16.6, 6, 1.8)); };
+  keep('cup1', () => sprite(30, 26, 12, 21, (g) => cup(g, '#d9c79c'))); keep('cup2', () => sprite(30, 26, 12, 21, (g) => cup(g, '#8fb0aa')));
+  keep('jug', () => sprite(36, 44, 17, 40, (g) => { line(g, 'M8 -26 c14 0 12 18 -1 18', '#a7524a', 4); card(g, 'M-7 -36 C-4 -33 5 -33 9 -37 C8 -28 13 -20 12 -10 C11 0 -10 0 -11 -10 C-12 -20 -6 -26 -7 -36Z', '#a7524a'); }));
+  keep('ring', () => glowOf(46, [[0, 'rgba(255,240,190,.95)'], [0.4, 'rgba(255,215,130,.5)'], [1, 'rgba(255,190,100,0)']]));
+}
+
+function night() {
+  keep('bedroom', () => sprite(C.W, S, 0, 0, (g) => {
+    const f = g.createRadialGradient(120, GY - 230, 20, 170, GY - 160, 360); f.addColorStop(0, '#58638a'); f.addColorStop(0.5, '#363a60'); f.addColorStop(1, '#1b1833'); g.fillStyle = f; g.fillRect(0, 0, C.W, S);
+    for (const x of [30, 190, 350]) card(g, `M${x} 0 h12 v${GY} h-12Z`, '#2c2645', { shadow: 0.25, edge: 0.15 });
+    { const x = 60, y = GY - 340; card(g, `M${x - 9} ${y - 9} h110 v128 h-110Z`, '#2a2340'); const n = g.createLinearGradient(0, y, 0, y + 110); n.addColorStop(0, '#6d86b0'); n.addColorStop(1, '#b8c3cf'); g.fillStyle = n; g.fillRect(x, y, 92, 110); card(g, oval(x + 60, y + 34, 15), '#fff3cf', { shadow: 0 }); reseed(9); for (let i = 0; i < 9; i++) { g.fillStyle = 'rgba(255,250,225,.8)'; g.fill(oval(x + 6 + rnd() * 80, y + 6 + rnd() * 60, 0.9)); } card(g, `M${x} ${y + 110} v-26 q24 -16 46 -5 q22 -12 46 3 v28Z`, '#46567c', { shadow: 0.2, edge: 0.2 }); line(g, `M${x + 46} ${y} v110 M${x} ${y + 55} h92`, '#2a2340', 4); }
+    card(g, `M-10 ${GY - 4} H${C.W + 10} V${S + 10} H-10Z`, '#33253c', { edge: 0.2, inside: (h) => { for (let x = 0; x < 440; x += 58) line(h, `M${x + 20} ${GY - 4} L${x - 8} ${S}`, 'rgba(10,4,20,.5)', 2); } });
+  }));
+  keep('bed', () => sprite(C.W, 190, 0, 160, (g) => {
+    card(g, `M58 4 V-152 q8 -14 16 0 V4Z`, '#5a3a40'); card(g, `M362 4 V-96 q7 -12 14 0 V4Z`, '#5a3a40'); card(g, `M66 -34 H370 V-12 H66Z`, '#5a3a40'); card(g, `M70 -62 C150 -70 300 -66 366 -60 V-32 H70Z`, '#c9c3cf');
+    card(g, `M74 -60 C68 -104 92 -118 122 -110 C158 -110 170 -84 160 -62Z`, '#e4dfe6');
+    card(g, `M4 6 v-74 h40 v74Z`, '#4a3040'); card(g, `M0 -70 h48 v8 h-48Z`, '#6a464c');
+  }));
+  keep('blanket', () => sprite(250, 110, 20, 96, (g) => card(g, 'M-8 4 C-14 -26 -6 -46 16 -56 C50 -70 88 -54 118 -36 C150 -28 168 -32 184 -52 C200 -58 212 -44 212 4 C140 16 60 14 -8 4Z', '#8c4450', { inside: (h) => { for (const d of ['M20 -52 C16 -30 18 -10 24 6', 'M60 -58 C60 -34 58 -10 62 8', 'M104 -42 C100 -24 100 -8 104 8', 'M150 -30 C146 -16 146 -4 150 8', 'M186 -50 C182 -30 184 -10 190 4']) line(h, d, 'rgba(40,8,24,.4)', 4); line(h, 'M-10 -20 C-6 -44 10 -54 24 -57', '#eadfd0', 13); } })));
+  keep('sleeveUp', () => sprite(34, 58, 17, 13, (g) => card(g, 'M-8 -4 C-8 -10 8 -10 8 -4 L7 36 C7 42 -7 42 -7 36Z', '#d7d2dd')));
+  keep('sleeveFore', () => sprite(32, 60, 15, 10, (g) => { card(g, 'M-4 26 C-7 34 -5 43 0 43 C6 43 7 34 4 26Z', '#e8b48b'); card(g, 'M-7 -3 C-7 -8 7 -8 7 -3 L6 28 C6 32 -6 32 -6 28Z', '#e4dfe8'); }));
+  keep('boots', () => sprite(70, 44, 30, 38, (g) => { for (const x of [-10, 12]) card(g, `M${x - 7} -30 h14 c0 14 2 18 13 20 c6 2 6 10 3 11 h-30Z`, '#2a4954', { edge: 0.6 }); }));
+  keep('dryBoots', () => sprite(70, 44, 30, 38, (g) => { for (const x of [-10, 12]) card(g, `M${x - 7} -30 h14 c0 14 2 18 13 20 c6 2 6 10 3 11 h-30Z`, '#47302a'); }));
+}
+
+// ---- drawing ----------------------------------------------------------------------------------------------------------
+const bodies = {}, soft = {}; // what runs after something on a spring
+const near = (name, to, dt, w = 10) => { const v = (soft[name] ??= to); return (soft[name] = to + (v - to) * Math.exp(-w * dt)); };
+const forget = () => { for (const k of Object.keys(bodies)) delete bodies[k]; for (const k of Object.keys(soft)) delete soft[k]; };
+
+function view(g, s, x, y) { // only the part of a long picture that is in sight
+  const q = s.c.width / s.w, left = x - s.ox, a = Math.max(0, -left), b = Math.min(s.w, C.W - left); if (b <= a) return;
+  g.drawImage(s.c, a * q, 0, (b - a) * q, s.c.height, left + a, y - s.oy, b - a, s.h);
+}
+function layer(g, name, days, x, y) { for (const [d, a] of days) { g.globalAlpha = a; view(g, got(`${name}.${d}`), x, y); } g.globalAlpha = 1; }
+
+const show = { chest: [C.W / 2, 300], head: {} }; // where things are in the picture, for the light and the lines
+
+// s: the rules' state; k: how far between two steps; dt: since the last picture; light: {beat, hot, cool, jolt}
+function drawStage(g, s, k, dt, light) {
+  const t = s.t; g.save(); g.beginPath(); g.rect(0, 0, C.W, S + 40); g.clip();
+  if (s.night) drawNight(g, s, dt, light); else drawRoad(g, s, k, dt, light, t);
+  // the lamp: between two beats the stage is a shade darker
+  g.fillStyle = `rgba(22,6,14,${0.15 * (1 - light.beat) + 0.16 * light.hold})`; g.fillRect(0, 0, C.W, S);
+  g.globalAlpha = light.hot * (0.6 + 0.4 * light.beat); if (light.hot > 0.01) put(g, got('hot')); g.globalAlpha = light.cool; if (light.cool > 0.01) put(g, got('cool')); g.globalAlpha = 1;
+  const dark = Math.max(near('dark', s.dark, dt, 5), light.veil); if (dark > 0.005) { g.fillStyle = `rgba(14,4,10,${dark})`; g.fillRect(0, 0, C.W, S); }
+  const f = got('frame'), q = f.c.width / f.w; for (const [x, y, w, h] of [[0, 0, C.W, 84], [0, 84, 30, S - 124], [C.W - 30, 84, 30, S - 124], [0, S - 40, C.W, 80]]) g.drawImage(f.c, x * q, y * q, w * q, h * q, x, y, w, h); // only where there is something of it
+  g.restore();
+}
+
+function person(g, s, who, x, y, t, k, dt, extra, m) {
+  const p = s.who[who], b = (bodies[who] ??= new Body(who)); const wx = lerp(p.px, p.x, k), wy = lerp(p.py, p.y, k);
+  const pose = b.update(dt * s.slow, { x: wx, doing: p.doing, t: p.t, mood: s.mood, moving: p.moving, run: p.run, face: p.face, ...extra });
+  g.save(); g.translate(wx + x, y - wy); g.scale(Math.abs(b.flip) < 0.08 ? 0.08 * Math.sign(b.flip || 1) : b.flip, 1); const at = drawPerson(g, who, pose, m); g.restore();
+  show.head[who] = [wx + x + at.head[0] * b.flip, y - wy + at.head[1] - 60]; return { at, wx, wy, flip: b.flip, pose };
+}
+
+function drawRoad(g, s, k, dt, light, t) {
+  const cam = lerp(s.pcam, s.cam, k), part = ([a, b]) => ease((cam - a) / (b - a)), noon = part(AT.noon), dusk = part(AT.dusk), days = [];
+  if (noon < 1) days.push(['dawn', 1]); if (noon > 0 && dusk < 1) days.push(['day', days.length ? noon : 1]); if (dusk > 0) days.push(['dusk', days.length ? dusk : 1]);
+  const inside = s.wall && soft.wall > 0.97; // the room hides everything that lies behind it
+  if (!inside) {
+  for (const [d, a] of days) { g.globalAlpha = a; put(g, got('sky.' + d)); }
+  const sun = dusk > 0.5 ? [318, GY - 122] : noon > 0.5 ? [96, GY - 292] : [300, GY - 150]; g.globalAlpha = 0.2 + 0.75 * light.beat; put(g, got('lamp'), ...sun); g.globalAlpha = 1;
+  put(g, got('cloud'), 470 - ((cam * 0.16 + t * 2) % 560), GY - 300); g.globalAlpha = 0.8; put(g, got('cloud'), 640 - ((cam * 0.13 + t * 1.2 + 230) % 720), GY - 238); g.globalAlpha = 1;
+  layer(g, 'far', days, -cam * FAR, GY - 6); layer(g, 'hill', days, -cam * HILL, GY - 4); layer(g, 'wood', days, -cam * WOOD, GY); layer(g, 'road', days, -cam, GY);
+  }
+  const seen = (x, w = 80) => x > cam - w && x < cam + C.W + w, at = (name, x, y = 0) => put(g, got(name), x - cam, GY + y);
+  if (seen(AT.milestone)) at('milestone', AT.milestone, 0);
+  for (const x of AT.stones) if (seen(x)) at('stone', x, 4);
+  for (const [name, x] of [['snail', AT.snail + t * 0.8], ['shroom', AT.shroom]]) if (seen(x)) { g.save(); g.translate(x - cam, GY + 8); g.scale(1.5, 1.5); put(g, got(name)); g.restore(); }
+  if (seen((AT.stream[0] + AT.stream[1]) / 2, 260)) drawBridge(g, s, cam, dt, false);
+  if (cam + C.W > AT.house[0] - 20) drawInn(g, s, cam, dt, light);
+  const quarrel = seen(AT.cart, 330), hiding = s.end === 'hiding'; if (quarrel && hiding) { brother(g, s, 'jost', cam, k, dt); brother(g, s, 'veit', cam, k, dt); } if (quarrel) drawCart(g, s, cam, dt);
+  if (quarrel) { const x = AT.puddle - cam; g.fillStyle = '#3f7480'; g.beginPath(); g.ellipse(x, GY + 5, 27, 5, 0, 0, TAU); g.fill(); g.strokeStyle = 'rgba(214,244,246,.75)'; g.lineWidth = 1.6; const u = (s.t * 0.7) % 1; g.beginPath(); g.ellipse(x - 3, GY + 4.5, 6 + 12 * u, 1.4 + 2.4 * u, 0, 0, TAU); g.globalAlpha = 1 - u; g.stroke(); g.globalAlpha = 1; }
+  if (quarrel && s.wheel === 'lies') drawWheel(g, s, cam, dt);
+  const hare = s.who.hare; if (seen(hare.x)) { const up = near('up', hare.doing === 'up' ? 1 : 0, dt, 16), sniff = Math.sin(t * 9) * 0.03; g.save(); g.translate(lerp(hare.px, hare.x, k) - cam, GY + 6 - lerp(hare.py, hare.y, k)); g.scale(hare.face * 1.25, 1.25); drawHare(g, { up, ears: near('ears', hare.y > 1 ? 0.35 : 1, dt, 12), hop: hare.y / 14, head: sniff + (hare.doing === 'sit' ? 0.05 : -0.1) }); g.restore(); }
+  if (seen(s.who.goat.x, 60) && !s.marks.goat) goat(g, s, cam, k, dt, t);
+  if (quarrel && !hiding) { brother(g, s, 'veit', cam, k, dt); brother(g, s, 'jost', cam, k, dt); }
+  if (seen(s.who.hedwig.x, 60) && s.wall) { person(g, s, 'hedwig', -cam, GY, t, k, dt, {}, { hold: s.jug ? null : (h) => { h.rotate(0); put(h, got('jug'), 8, 12); } }); }
+  if (s.wall) { at('table', AT.table); const lit = near('cups', s.cups || (s.place === 'inn.she' && s.mood === 'slow' ? 0.8 : 0), dt, 6); if (lit > 0.02) { g.globalAlpha = lit; put(g, got('ring'), AT.table - cam + 4, GY - 80); put(g, got('ring'), AT.table - cam + 4, GY - 80); g.globalAlpha = 1; } at('cup1', AT.table - 20, -71); at('cup2', AT.table + 24, -71); if (s.jug) at('jug', AT.table + 52, -71); if (s.gift && s.gift !== 'none' && s.gift !== 'goat' && s.jug) { g.save(); g.translate(AT.table - cam, GY - 72); if (s.gift === 'flower') drawFlower(g, 2, -24, 0.1, 1.2); if (s.gift === 'hat') hangPart(g, 'hat', 0, -2, 0); if (s.gift === 'bent') { g.rotate(-1.57); hangPart(g, 'swordBent', 6, -48, 0); } g.restore(); } }
+  if (cam + C.W > AT.house[0] - 20) front(g, s, cam, dt);
+  if (s.marks.goat && seen(s.who.goat.x, 60)) goat(g, s, cam, k, dt, t);
+  anselm(g, s, cam, k, dt, light, t);
+  if (seen((AT.stream[0] + AT.stream[1]) / 2, 260)) drawBridge(g, s, cam, dt, true);
+  if (quarrel && s.wheel === 'stands') drawWheel(g, s, cam, dt);
+  if (quarrel) flying(g, s, cam);
+  if (soft.wall === undefined || soft.wall < 0.5) layer(g, 'front', days, -cam * 1, GY + 26);
+}
+const hangPart = (g, name, x, y, a) => { g.save(); g.translate(x, y); g.rotate(a); put(g, part(name)); g.restore(); };
+
+function anselm(g, s, cam, k, dt, light, t) {
+  const a = s.who.anselm, m = { glow: 0.12 + 0.88 * light.chest, light: got('ring'), wet: s.marks.wet, bent: s.marks.bent, flower: s.marks.flower, hat: s.marks.hat, wink: a.doing === 'wake3', blink: (t % 4.3) > 4.18 || (t % 7.1) > 6.98 ? 1 : 0 };
+  if (s.who.anselm.doing === 'duck' && s.marks.flower) { m.headFlower = true; m.flower = false; }
+  if (s.gift === 'flower') { m.flower = false; if (!s.jug) m.hold = (h) => drawFlower(h, 6, -8, 0.2, 1.3); } if (s.gift === 'hat') { m.hat = false; if (!s.jug) m.hold = (h) => hangPart(h, 'hat', 8, 4, 0.1); }
+  if (s.gift === 'bent') { m.gone = true; if (!s.jug) m.hold = (h) => hangPart(h, 'swordBent', 4, 0, -0.9); }
+  if (s.wheel === 'anselm') m.hold = (h) => put(h, got('wheel'), 14, 4);
+  const jolt = Math.exp(-(s.t - s.jolt) * 5) * (s.t - s.jolt < 1.2 ? 1 : 0), lone = s.t - s.jolt < 1.1 && s.who.anselm.doing === 'stand'; const was = a.doing; const before = PLACES[s.place].moment, felt = before && was === 'stand' && FEEL[before][s.mood]; if (lone) a.doing = 'chest'; else if (felt && doings.includes('is.' + felt)) a.doing = 'is.' + felt;
+  if (s.marks.wet) for (let i = 0; i < 3; i++) { const u = (t * 1.7 + i * 0.37) % 1, x = a.x - cam - 10 + i * 13; g.fillStyle = `rgba(160,214,224,${0.9 * (1 - u)})`; g.beginPath(); g.ellipse(x - u * 6, GY - 16 + 20 * u * u, 1.7, 2.3, 0, 0, TAU); g.fill(); g.fillStyle = 'rgba(70,120,134,.4)'; g.beginPath(); g.ellipse(x - 18 - i * 16, GY + 4, 6, 1.6, 0, 0, TAU); g.fill(); }
+  const r = person(g, s, 'anselm', -cam, GY, t, k, dt, { chest: light.chest, rest: light.rest, jolt: light.tap * 0.55 + jolt * 0.5 }, m); a.doing = was; show.chest = [r.wx - cam + r.at.chest[0] * r.flip, GY - r.wy + r.at.chest[1]];
+}
+
+function goat(g, s, cam, k, dt, t) {
+  const p = s.who.goat, d = p.doing, low = d === 'paw' || d === 'charge', to = { neck: low ? 1.15 : d === 'chew' ? 0.42 : d === 'leap' ? 0.7 : 0.3, head: low ? 0.95 : d === 'dazed' ? -0.35 : d === 'chew' ? 0.3 + Math.sin(t * 7) * 0.04 : 0.18, sit: d === 'sit' ? 1 : 0, leap: d === 'leap' ? 1 : 0, crouch: low ? 1 : 0, pitch: d === 'leap' ? -0.18 : low ? 0.1 : 0 };
+  const q = {}; for (const [n, v] of Object.entries(to)) q[n] = near('goat.' + n, v, dt * s.slow, 13); const x = lerp(p.px, p.x, k), last = (soft.goatX ??= x); soft.goatX = x; soft.goatPh = (soft.goatPh || 0) + Math.min(9, Math.abs(x - last)) * 0.105;
+  q.walk = near('goat.walk', p.moving && !p.y ? 1 : 0, dt, 12); q.phase = soft.goatPh; q.tail = Math.sin(t * (d === 'wag' ? 16 : 3)) * (d === 'wag' ? 0.5 : 0.12); q.chew = d === 'chew' || d === 'wag' ? t : 0; q.paw = d === 'paw' ? p.t : 0;
+  const f = near('goat.face', p.face, dt, 13); g.save(); g.translate(x - cam, GY + 3 - lerp(p.py, p.y, k)); g.scale(Math.abs(f) < 0.1 ? 0.1 : f, 1); drawGoat(g, q); g.restore();
+}
+
+function brother(g, s, who, cam, k, dt) {
+  const p = s.who[who], m = { hat: who === 'veit' && !s.marks.hat && !s.hat };
+  if (who === 'jost' && s.plank !== 'away') { const a = near('plank', p.doing === 'raise' ? 2.5 : p.doing === 'swing' ? -1.5 : p.doing === 'down' ? -0.3 : -0.16, dt * s.slow, p.doing === 'swing' ? 26 : 12); m.hold = (h) => { h.rotate(a); put(h, got(s.plank === 'half' ? 'plankHalf' : 'plank'), 0, 4); }; }
+  if (who === 'veit' && s.wheel === 'veit') m.hold = (h) => put(h, got('wheel'), 14, 4);
+  person(g, s, who, -cam, GY + (who === 'veit' ? 4 : 1), s.t, k, dt, {}, m);
+}
+
+function splash(g, x, y0, u) { for (let i = 0; i < 13; i++) { const vx = (i - 6) * 21, y = -(130 + (i * 37) % 60) * u + 330 * u * u; if (y < 6) { g.fillStyle = 'rgba(206,240,244,.92)'; g.beginPath(); g.arc(x + vx * u, y0 + y, 2.4 + (i % 3), 0, TAU); g.fill(); } } }
+
+function flying(g, s, cam) { // what has just been knocked or pulled out of somebody's hands
+  if (s.flies) { const u = (s.t - s.flies[1]) / 0.95; if (u < 1) { g.save(); g.translate(AT.quarrel + 70 - 150 * u - cam, GY - 170 - 170 * Math.sin(u * 2.5) + 190 * u * u); g.rotate(-u * 9); g.globalAlpha = Math.min(1, (1 - u) * 5); put(g, got(s.flies[0]), 0, -30); g.restore(); } }
+  if (s.splash) splash(g, AT.puddle + 4 - cam, GY + 4, s.t - s.splash);
+  if (s.wheel === 'both') { const x = AT.cart + 52; g.save(); g.translate(x - cam, GY - 112 + Math.sin(s.t * 16) * 4); g.rotate(Math.sin(s.t * 16) * 0.12); put(g, got('wheel')); g.restore(); }
+  if (s.hat && !s.marks.hat) { const u = clamp((s.t - s.hat) / 0.55); g.save(); g.translate(lerp(AT.cart + 80, AT.cart + 14, u) - cam, GY - 178 - 44 * u - 95 * Math.sin(u * Math.PI)); g.rotate(-u * 6.3); hangPart(g, 'hat', 0, 0, 0); g.restore(); }
+}
+
+function drawWheel(g, s, cam, dt) { const up = near('wheelUp', s.wheel === 'stands' ? 1 : 0, dt, 9), x = near('wheelX', s.wheelX, dt, 8); g.save(); g.translate(x - cam, GY + 8 - 32 * up); g.scale(1, lerp(0.36, 1, up)); put(g, got('wheel')); g.restore(); }
+function drawCart(g, s, cam, dt) {
+  const on = s.wheel === 'on', sit = s.who.anselm.doing === 'sit' && s.place === 'quarrel.sit', hop = s.lift ? Math.sin(s.t * 5) * 2.5 : 0;
+  const tilt = near('tilt', on ? 0 : s.lift && s.place === 'quarrel.shaft' ? 0.17 : sit ? -0.03 : 0.13, dt, 9), drop = near('drop', on ? 0 : 16, dt, 10); if (on) { g.save(); g.translate(AT.cart + 30 - cam, GY - 34); g.scale(0.9, 0.9); put(g, got('wheel')); g.restore(); }
+  g.save(); g.translate(AT.cart - cam, GY + 2 + drop + (s.place === 'quarrel.shaft' ? hop : 0)); g.rotate(tilt); g.scale(1.22, 1.22); put(g, got('cart')); g.restore(); if (on) { g.save(); g.translate(AT.cart + 22 - cam, GY - 29); put(g, got('wheel')); g.restore(); }
+}
+
+function drawBridge(g, s, cam, dt, front) {
+  const [l, r] = AT.stream, x0 = l - 22; if (!front) { put(g, got('bridgeBack'), l - cam, GY); const q = (r - l + 44) / 8, a = s.who.anselm; for (let i = 0; i < 8; i++) { const x = x0 + i * q, on = Math.max(0, 1 - Math.abs(a.x - x - q / 2) / q) * (a.x > l - 20 && a.x < r + 20 ? 1 : 0), gone = s.hole && s.hole > x && s.hole <= x + q; const y = near('pl' + i, gone ? 46 : on * 3.4, dt, gone ? 6 : 14); if (gone && y > 40) continue; g.save(); g.translate(x - cam, GY - 2 + y); if (gone) g.rotate(y * 0.018); put(g, got('plank' + i)); g.restore(); } return; }
+  put(g, got('bridgeFront'), l - cam, GY); if (s.who.anselm.doing === 'soaked') splash(g, s.hole - cam + 6, GY + 30, s.who.anselm.t);
+}
+
+function drawInn(g, s, cam, dt) { if (!s.wall) return; put(g, got('room'), AT.house[0] - cam, GY); }
+function front(g, s, cam, dt) { // the front of the house goes up like scenery in a theatre
+  const up = near('wall', s.wall, dt, 3.4); if (up > 0.985) return; const y = GY - up * (GY + 20), x = AT.house[0] - cam, d = near('door', s.door, dt, 3.6);
+  if (!s.wall) { g.fillStyle = '#ffc873'; g.fillRect(AT.door - 34 - cam, GY - 168, 68, 172); }
+  g.save(); g.beginPath(); g.rect(0, 0, C.W, GY + 6); g.clip(); put(g, got('house'), x, y);
+  g.save(); g.translate(AT.door + 34 - cam, y); g.scale(-(1 - d * 0.82), 1); put(g, got('door')); g.restore(); const crack = near('crack', s.place === 'inn.door' && s.mood === 'slow' ? 1 : 0, dt, 7) * (1 - d); if (crack > 0.02) { g.globalAlpha = crack; g.fillStyle = '#ffd98a'; g.fillRect(AT.door - 34 - cam, y - 168, 5, 172); g.fillRect(AT.door - 34 - cam, y - 1, 68, 5); g.globalCompositeOperation = 'lighter'; g.drawImage(got('ring').c, AT.door - 62 - cam, y - 190, 60, 220); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; } g.restore();
+}
+
+const NIGHT = { x: 26, y: 10, k: 1.27 }; // nearer than on the road
+function drawNight(g, s, dt, light) {
+  put(g, got('bedroom')); const m = s.marks, t = s.t, bed = s.bed;
+  g.save(); g.translate(292, GY - 238); g.rotate(-1.45); hangPart(g, m.bent ? 'swordBent' : 'sword', 0, -34, 0); g.restore(); // his sword hangs on the wall, as it is
+  g.save(); g.translate(NIGHT.x, GY + NIGHT.y); g.scale(NIGHT.k, NIGHT.k); g.translate(-NIGHT.x, -GY - NIGHT.y); put(g, got('bed'), 0, GY);
+  if (m.flower) drawFlower(g, 24, GY - 96, 0.05, 1.1); put(g, got('cup2'), 24, GY - 70);
+  if (m.hat) hangPart(g, 'hat', 66, GY - 152, -0.2); put(g, got(m.wet ? 'boots' : 'dryBoots'), 128, GY + 12); if (m.wet) { g.fillStyle = 'rgba(150,200,215,.35)'; g.fill(oval(132, GY + 15, 34, 3)); }
+  const f = (n, v, w = 9) => near('bed.' + n, v, dt, w), look = { lies: [0.55, 0.2, -0.3], wakes: [1.12, Math.sin(t * 1.4) * 0.9, 0], looks: [0.95, 0.4, 0.9], hand: [0.8, 0.5, 0.95], listens: [1, -0.5, 0.2], sleeps: [0, 0, 0] }[bed];
+  const breath = f('breath', 0.5 + Math.sin(t * 1.5) * 0.5, 6) + light.chest * 0.5; const p = { eye: f('eye', look[0]), gx: f('gx', look[1]), gy: f('gy', look[2]), brow: f('brow', bed === 'wakes' || bed === 'listens' ? 0.9 : bed === 'looks' ? 0.7 : 0.25), frown: f('frown', bed === 'wakes' || bed === 'listens' ? -0.4 : -0.6), mouth: f('mouth', bed === 'looks' ? 0.2 : 0), tache: f('tache', bed === 'sleeps' || bed === 'hand' ? 0.35 : 0.1), smile: f('smile', bed === 'hand' || bed === 'sleeps' ? 1 : 0), flush: 0 };
+  const nx = 166, ny = GY - 88 - breath * 1.5, tilt = f('tilt', bed === 'looks' || bed === 'hand' ? -0.72 : bed === 'listens' ? -0.84 : -1.02, 5); g.save(); g.translate(nx, ny); g.rotate(tilt); drawHead(g, 'anselm', p, { blink: bed !== 'sleeps' && (t % 4.1) > 3.98 ? 1 : 0 }); g.restore();
+  g.save(); g.translate(158, GY - 36); g.scale(1, 1 + breath * 0.03); put(g, got('blanket')); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.06 + light.chest * 0.75; put(g, got('ring'), 42, -38); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.restore();
+  const on = f('arm', ['hand', 'listens', 'sleeps'].includes(bed) ? 1 : 0, 5), pat = Math.max(...s.pats.map((q) => Math.max(0, 1 - Math.abs(t - q - 0.02) / 0.16)), 0), hx = lerp(238, 214, on), hy = GY - lerp(76, 94, on) - breath * 2 - (1 - pat) * f('lift', bed === 'listens' ? 8 : 0, 9);
+  const j = knee(172, GY - 78, hx, hy, 34, 38, 1); g.save(); g.translate(172, GY - 78); g.rotate(Math.atan2(-(j[0] - 172), j[1] - GY + 78)); put(g, got('sleeveUp')); g.restore(); g.save(); g.translate(j[0], j[1]); g.rotate(Math.atan2(-(j[2] - j[0]), j[3] - j[1])); put(g, got('sleeveFore')); g.restore();
+  if (m.goat) { g.save(); g.translate(262, GY + 14); g.scale(-1, 1); drawGoat(g, { walk: 0, neck: 0.55 + Math.sin(t * 1.3) * 0.03, head: 0.5, sit: 1, tail: 0.1, leap: 0, chew: 0, phase: 0, crouch: 2, pitch: 0, paw: 0 }); g.restore(); }
+  g.restore(); const at = (x, y) => [NIGHT.x + (x - NIGHT.x) * NIGHT.k, GY + NIGHT.y + (y - NIGHT.y) * NIGHT.k]; show.head.anselm = at(132, -146); show.chest = at(198, -78);
+}
+
+// ---- what somebody says: a strip of paper with a corner that points at who said it --------------------------------------
+const FONT = '19px Georgia, "Noto Serif", serif'; let label = null;
+function drawLine(g, s, dt) {
+  const l = s.line, on = near('line', l ? 1 : 0, dt, l ? 24 : 16); if (l && (!label || label.text !== l.text || label.who !== l.who)) label = makeLabel(l);
+  if (!l && on < 0.02) label = null; if (!label) return;
+  const h = show.head[label.who] || [show.head.anselm?.[0] ?? 206, 200], voice = label.who === 'hedwig' && !s.wall; const [x, y] = voice ? [AT.door - s.cam, GY - 176] : h;
+  const w = label.pic.w - 12, tall = label.pic.h - 12, px = near('lx' + label.who, clamp(x - w / 2 + 10, 22, C.W - 22 - w), dt, l && l.t < 0.05 ? 999 : 9), py = clamp(y - tall - 16, 48, /quarrel|inn/.test(s.place) ? 222 - tall : 230);
+  g.save(); g.globalAlpha = clamp(on * 1.3); g.translate(clamp(x, px + 24, px + w - 24), py + tall); const k = 0.9 + 0.1 * on; g.scale(k, k); g.translate(-clamp(x, px + 24, px + w - 24), -py - tall);
+  const tx = clamp(x, px + 26, px + w - 26); g.fillStyle = '#f7ecd2'; g.shadowColor = 'transparent'; g.beginPath(); g.moveTo(tx - 9, py + tall - 3); g.lineTo(tx + 9, py + tall - 3); g.lineTo(clamp(x, tx - 12, tx + 12), Math.min(y - 1, py + tall + 46)); g.closePath(); g.fill();
+  put(g, label.pic, px, py); g.restore();
+}
+function makeLabel({ who, text }) {
+  const g0 = kept.measure || (kept.measure = sprite(2, 2, 0, 0, () => {}).c.getContext('2d')); g0.setTransform(1, 0, 0, 1, 0, 0); g0.font = FONT; const all = text.split(' '); let rows = [text];
+  if (g0.measureText(text).width > 232) { let best = null; for (let i = 1; i < all.length; i++) { const r = [all.slice(0, i).join(' '), all.slice(i).join(' ')], m = Math.max(...r.map((q) => g0.measureText(q).width)); if (!best || m < best[0]) best = [m, r]; } rows = best[1]; }
+  const w = Math.max(...rows.map((r) => g0.measureText(r).width)) + 30, h = rows.length * 25 + 17;
+  return { who, text, pic: sprite(w + 12, h + 12, 5, 4, (g) => { card(g, `M2 3 L${w - 3} 0 L${w} ${h - 3} L${w * 0.6} ${h - 1} L1 ${h}Z`, '#f7ecd2', { shadow: 0.5, drop: 3, blur: 7 }); g.font = FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#33191a'; rows.forEach((r, i) => g.fillText(r, w / 2, 9 + 12.5 + i * 25)); }) };
+}
+return { todo, paintNext, stageSize, layout, mix, forget, show, drawStage, drawLine };
+})();
+
+const in_inside = (() => {
+// The lower part: a deep warm dark that hangs in folds, and one light in it. More light than flesh.
+const { C } = in_constants;
+const { canvasOf, card, clamp, ease, glowOf, lerp, line, oval, P, paper, put, sprite, TAU } = in_paper;
+
+const pics = {}; let top = 493, high = 346, hx = 206, hy = 672;
+const heartAt = () => [hx, hy];
+const need = [];
+const insideTodo = () => { const f = need.shift(); if (f) f(); return !!f; };
+const have = (n) => { while (!pics[n]) insideTodo(); return pics[n]; };
+
+// cloth hanging from the stage and drawn together round the light: thin strands side by side, each a little lighter or darker
+function cloth(tone) {
+  return sprite(C.W, high, 0, 0, (g) => {
+    const cx = hx, cy = hy - top; g.fillStyle = tone(0.12, 0); g.fillRect(0, 0, C.W, high); g.lineWidth = 2.6;
+    for (let i = 0; i <= 330; i++) {
+      const u = i / 330, wide = lerp(-150, C.W + 150, u), d = (wide - cx) / 200, side = d < 0 ? -1 : 1, away = side * 58 * (1 - Math.exp(-Math.abs(d) * 9)) + d * 100;
+      const fold = u * 17 + Math.sin(u * 23) * 0.5, v = 0.5 + 0.5 * Math.cos(fold * TAU), lit = Math.pow(v, 1.7) * (0.75 + 0.25 * Math.sin(fold * 2.4));
+      g.strokeStyle = tone(lit, Math.abs(d)); const x0 = lerp(-40, C.W + 40, u), x1 = cx + away, x2 = lerp(-90, C.W + 90, u);
+      g.beginPath(); g.moveTo(x0, -4); g.bezierCurveTo(x0 + (x1 - x0) * 0.1, cy * 0.45, x1, cy * 0.5, x1, cy); g.bezierCurveTo(x1, cy + (high - cy) * 0.45, x2, high * 0.86, x2, high + 6); g.stroke();
+    }
+  });
+}
+const masked = (s, stops, r) => { const g = s.c.getContext('2d'); g.globalCompositeOperation = 'destination-in'; const f = g.createRadialGradient(hx, hy - top, 0, hx, hy - top, r); for (const [a, v] of stops) f.addColorStop(a, `rgba(0,0,0,${v})`); g.fillStyle = f; g.fillRect(0, 0, C.W, high); g.globalCompositeOperation = 'source-over'; return s; };
+
+function layoutInside(H, S) {
+  for (const k of Object.keys(pics)) delete pics[k]; need.length = 0; top = S - 12; high = H - top + 2; hy = Math.round(S + (H - S) * 0.47);
+  const add = (n, f) => need.push(() => { pics[n] ||= f(); });
+  add('deep', () => { const s = cloth((v, d) => `hsl(${350 - d * 5},${58 - d * 8}%,${2.6 + v * 8.5}%)`), g = s.c.getContext('2d'), f = g.createLinearGradient(0, 0, 0, 60); f.addColorStop(0, 'rgba(12,3,7,.9)'); f.addColorStop(1, 'rgba(12,3,7,0)'); g.fillStyle = f; g.fillRect(0, 0, C.W, 60); return s; });
+  const falls = [[0, 1], [0.22, 0.95], [0.5, 0.5], [0.8, 0.13], [1, 0]];
+  add('gold', () => masked(cloth((v) => `hsl(${24 + v * 14},${78 + v * 12}%,${9 + v * 48}%)`), falls, 235));
+  add('red', () => masked(cloth((v) => `hsl(${3 + v * 14},${84 + v * 8}%,${10 + v * 47}%)`), falls, 235));
+  // the heart: a few folds of the same cloth, left and right of the light, each a sickle that hangs from above and is gathered below
+  const fold = (i, c1, c2, c3) => sprite(150, 190, 14, 88, (g) => {
+    const o = 23 + i * 20, n = 3 + i * 17, d = `M2 ${-50 - i * 6} C${o * 1.05} ${-84 - i * 5} ${o * 1.62} ${-14} ${o * 0.72} ${42 + i * 3} C${o * 0.42} ${62 + i * 4} ${8} ${70 + i * 5} -2 ${80 + i * 4} C${n * 0.4} ${52} ${n * 1.6} ${8} ${n * 1.05} ${-22} C${n * 0.8} ${-40} ${n * 0.3} ${-46} 2 ${-50 - i * 6}Z`, p = P(d);
+    const f = g.createLinearGradient(n * 0.7, 0, o * 1.3, 0); f.addColorStop(0, c1); f.addColorStop(0.4, c2); f.addColorStop(1, c3); g.save(); g.shadowColor = 'rgba(16,2,6,.7)'; g.shadowBlur = 9 * g.q; g.fillStyle = f; g.fill(p); g.restore();
+    g.save(); g.clip(p); for (let q = 1; q < 5; q++) { const u = q / 5, x = lerp(n * 1.25, o * 1.36, u); line(g, `M2 ${-54 - i * 5} C${x * 0.9} ${-70} ${x * 1.18} ${-8} ${x * 0.62} ${46} C${x * 0.36} 64 4 70 -2 80`, `rgba(50,3,10,${0.16 + 0.3 * u})`, 3.2); }
+    line(g, `M2 ${-50 - i * 6} C${n * 0.3} -46 ${n * 0.8} -40 ${n * 1.05} -22 C${n * 1.6} 8 ${n * 0.4} 52 -2 ${80 + i * 4}`, 'rgba(255,240,200,.65)', 2.4); g.restore();
+  });
+  for (let i = 0; i < 4; i++) { add('foldGold' + i, () => fold(i, ['#ffe2a0', '#ffc068', '#ec8f3c', '#c2602c'][i], ['#f0a044', '#dd7a30', '#a94722', '#6e2418'][i], ['#b9542a', '#86321d', '#541914', '#2e0b0f'][i])); add('foldRed' + i, () => fold(i, ['#ffc79a', '#ff8c5a', '#f0522f', '#c02c20'][i], ['#f4643a', '#e03d26', '#a81f1c', '#6c1016'][i], ['#b52a20', '#7e141a', '#4e0a12', '#2c060d'][i])); }
+  add('coreGold', () => glowOf(120, [[0, 'rgba(255,252,226,1)'], [0.12, 'rgba(255,236,170,.96)'], [0.34, 'rgba(255,176,78,.5)'], [1, 'rgba(255,120,40,0)']]));
+  add('coreRed', () => glowOf(120, [[0, 'rgba(255,246,226,1)'], [0.12, 'rgba(255,200,150,.96)'], [0.34, 'rgba(255,84,46,.55)'], [1, 'rgba(230,30,20,0)']]));
+  add('beam', () => glowOf(100, [[0, 'rgba(255,214,140,.75)'], [0.4, 'rgba(255,160,80,.28)'], [1, 'rgba(255,120,50,0)']]));
+  add('ripple', () => sprite(140, 140, 70, 70, (g) => { const f = g.createRadialGradient(0, 0, 30, 0, 0, 68); f.addColorStop(0, 'rgba(255,214,150,0)'); f.addColorStop(0.7, 'rgba(255,214,150,.75)'); f.addColorStop(1, 'rgba(255,214,150,0)'); g.fillStyle = f; g.fillRect(-70, -70, 140, 140); }));
+  add('finger', () => sprite(150, 170, 24, 14, (g) => { // a hand that shows what to do; its fingertip is at 0,0
+    g.save(); g.rotate(-0.42); const skin = '#fff1da', o = { shadow: 0.55, drop: 4, blur: 8, edge: 0.5 };
+    card(g, 'M-10 2 C-10 -12 10 -12 10 2 L11 50 C22 44 32 46 34 54 C44 50 52 54 53 62 C62 60 68 66 68 74 L66 104 C64 120 52 128 38 128 L14 128 C-2 128 -8 118 -14 106 L-30 80 C-36 68 -24 62 -17 70 L-10 80Z', skin, o);
+    for (const d of ['M11 50 L11 72', 'M34 54 L34 74', 'M53 62 L52 76']) line(g, d, 'rgba(110,50,40,.45)', 1.8); line(g, 'M-5 -3 C-4 -7 4 -7 5 -3', 'rgba(110,50,40,.35)', 1.5); g.restore();
+  }));
+  add('palm', () => sprite(300, 460, 150, 380, (g) => { // his own hand, from outside: large and warm. The tips of the middle fingers are at 0,40
+    const f = g.createLinearGradient(0, -340, 0, 60); f.addColorStop(0, '#6d3a2e'); f.addColorStop(0.45, '#c57a52'); f.addColorStop(1, '#ffc58c'); const o = { shadow: 0.7, drop: 8, blur: 26, edge: 0.35 };
+    card(g, 'M-70 -236 C-112 -190 -150 -110 -142 -52 C-138 -24 -110 -24 -102 -50 C-98 -78 -86 -100 -62 -116Z', f, o);
+    for (const [x, y, w, a] of [[62, 6, 23, -0.16], [30, 34, 25, -0.05], [-6, 40, 26, 0.03], [-42, 22, 25, 0.12]]) { g.save(); g.translate(x, y); g.rotate(a); card(g, `M${-w} -150 L${w} -150 L${w - 2} -22 C${w - 3} 8 ${-w + 3} 8 ${-w + 2} -22Z`, f, o); card(g, `M${-w * 0.55} -20 C${-w * 0.5} -2 ${w * 0.5} -2 ${w * 0.55} -20 C${w * 0.4} -30 ${-w * 0.4} -30 ${-w * 0.55} -20Z`, 'rgba(255,226,190,.55)', { shadow: 0, edge: 0.3 }); line(g, `M${-w * 0.6} -72 q${w * 0.6} 7 ${w * 1.2} 0 M${-w * 0.55} -78 q${w * 0.55} 6 ${w * 1.1} 0`, 'rgba(110,40,30,.35)', 2); g.restore(); }
+    card(g, 'M-84 -118 C-90 -190 -76 -230 -62 -250 L70 -250 C88 -220 98 -170 88 -112 C60 -96 -50 -92 -84 -118Z', f, { ...o, shadow: 0.35 }); for (const d of ['M-34 -110 C-36 -150 -30 -190 -26 -214', 'M4 -106 C4 -150 6 -190 6 -214', 'M42 -108 C44 -150 40 -190 38 -214']) line(g, d, 'rgba(110,40,30,.25)', 5);
+    card(g, 'M-78 -236 C-40 -224 50 -224 84 -238 L96 -380 L-92 -380Z', '#cfc8d6', o);
+  }));
+}
+
+const env = { tilt: 0 };
+// light: what the heart is doing (main.mjs). hint: null, or {kind, t, done}. fingers: where the glass was touched lately
+function drawInside(g, s, light, dt) {
+  const { beat, tap, squeeze, hot, hold } = light, H = top + high;
+  g.save(); g.beginPath(); g.rect(0, top, C.W, high); g.clip(); put(g, have('deep'), 0, top);
+  // the light runs through the folds, and the cloth moves with it
+  const a = clamp(0.3 + 0.7 * beat + hold * 0.1), sway = 1 + 0.035 * squeeze; g.save(); g.translate(hx, hy); g.scale(sway, 1 + 0.02 * squeeze); g.translate(-hx, -hy); g.globalCompositeOperation = 'lighter';
+  if (hot < 0.99) { g.globalAlpha = a * (1 - hot); put(g, have('gold'), 0, top); } if (hot > 0.01) { g.globalAlpha = a * hot; put(g, have('red'), 0, top); } g.restore();
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.restore();
+  // the heart: folds round a light
+  const r = 1 + 0.2 * squeeze - 0.16 * hold - 0.05 * light.before, turn = (env.tilt += dt * 0.05); g.save(); g.translate(hx, hy);
+  g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.42 + 0.5 * beat; const big = 0.95 + 0.4 * beat; for (const [n, w] of [['coreGold', 1 - hot], ['coreRed', hot]]) if (w > 0.01) { g.globalAlpha = w * (0.42 + 0.5 * beat); g.drawImage(have(n).c, -120 * big, -120 * big, 240 * big, 240 * big); } g.globalCompositeOperation = 'source-over';
+  for (let i = 3; i >= 0; i--) for (const side of [-1, 1]) {
+    const breathe = 0.02 * Math.sin(turn * 11 + i * 1.3 + side), wide = r * (1 + breathe + 0.1 * squeeze * (i / 3)) - hold * 0.05 * i; g.save(); g.scale(side * wide, (1 + 0.05 * squeeze - 0.03 * hold) * (1 - breathe * 0.5)); g.rotate(0.03 * side * Math.sin(turn * 7 + i)); g.globalAlpha = 0.72 + 0.28 * beat;
+    put(g, have('foldGold' + i)); if (hot > 0.01) { g.globalAlpha *= hot; put(g, have('foldRed' + i)); } g.restore();
+  }
+  g.globalCompositeOperation = 'lighter'; const c = (0.44 + 0.3 * beat + 0.12 * squeeze) * (1 - 0.3 * hold); for (const [n, w] of [['coreGold', 1 - hot], ['coreRed', hot]]) if (w > 0.01) { g.globalAlpha = w * clamp(0.72 + 0.3 * beat + 0.4 * hold); g.drawImage(have(n).c, -120 * c, -120 * c, 240 * c, 240 * c); }
+  g.restore(); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; void H; void ease; void oval; void canvasOf; void paper; void tap;
+}
+
+// every beat runs up through the cloth and over the edge of the stage, into his chest
+function drawBeam(g, light) { if (light.up >= 1) return; const [cx, cy] = light.chest0; g.save(); g.globalCompositeOperation = 'lighter'; for (const [late, size, a] of [[0, 1, 0.75], [0.16, 0.72, 0.5], [0.32, 0.5, 0.35]]) { const u = clamp(light.up * 1.32 - late); if (u <= 0 || u >= 1) continue; const e = 1 - (1 - u) * (1 - u), x = lerp(hx, cx, e), y = lerp(hy - 40, cy, e), w = 74 * size * (1 - 0.35 * u), h = 120 * size; g.globalAlpha = a * light.strength * Math.min(1, (1 - u) * 3); g.drawImage(have('beam').c, x - w, y - h, w * 2, h * 2); } g.restore(); }
+
+function drawTouches(g, touches, now) { for (const q of touches) { const u = (now - q.t) / 0.45; if (u >= 1) continue; g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = (1 - u) * 0.9; const r = 34 + 60 * ease(u); g.drawImage(have('ripple').c, q.x - r, q.y - r, r * 2, r * 2); g.restore(); } }
+
+function drawPalm(g, s, pos, pat, away = 0) { if (pos < 0.01) return; g.save(); g.beginPath(); g.rect(0, top + 6, C.W, high); g.clip(); put(g, have('palm'), hx + 8, hy - 22 - (1 - ease(pos)) * 420 - (1 - pat) * 26 - away * 62); g.restore(); }
+
+// The finger taps where a thumb would. Its taps come at the pace that is meant.
+const DEMO = { touch: { at: [0.5], all: 1.9 }, quick: { at: [0.45, 0.77], all: 2.2, ring: 0.32 }, slow: { at: [0.45, 1.6], all: 3.6, ring: 1.15 }, hold: { at: [0.4], all: 2.6, long: 1.4 } };
+function drawFinger(g, hint, on) {
+  if (on < 0.01) return; const d = DEMO[hint.kind], t = hint.t % d.all; let down = 0;
+  for (const at of d.at) { const q = t - at, w = d.long || 0.1; if (q > -0.12 && q < w + 0.14) down = Math.max(down, q < 0 ? 1 + q / 0.12 : q < w ? 1 : 1 - (q - w) / 0.14); const ring = d.ring || 0.5; if (q >= 0 && q < ring) { g.save(); g.globalAlpha = on * (1 - (q / ring) ** 2); g.globalCompositeOperation = 'lighter'; const r = 26 + (q / ring) * (ring > 1 ? 96 : 56); g.drawImage(have('ripple').c, hx - r, hy + 6 - r, r * 2, r * 2); g.restore(); } }
+  if (hint.done) down = 1; g.save(); g.globalAlpha = on; const away = (1 - down) * 32; g.translate(hx + 4 + away * 0.8, hy + 12 + away); g.scale(1.06 - 0.06 * down, 1.06 - 0.06 * down); put(g, have('finger')); g.restore();
+}
+return { heartAt, insideTodo, layoutInside, drawInside, drawBeam, drawTouches, drawPalm, drawFinger };
+})();
+
+const in_sound = (() => {
+// One plucked instrument, and the heart as its bass. Every sound is worked out once as plain samples; if anything here fails, the game goes on in silence.
+const RATE = 32000, NOTE = (m) => 440 * 2 ** ((m - 69) / 12);
+let seedS = 3; const noise = () => { seedS = (seedS * 16807) % 2147483647; return (seedS / 1073741823.5) - 1; };
+const samples = {}; // name -> Float32Array
+
+function pluck(midi, long = 1.7) { // a gut string: a burst of noise that goes round and loses its edge
+  const f = NOTE(midi), n = Math.round(RATE * long), out = new Float32Array(n), len = RATE / f, size = Math.floor(len - 0.5), frac = len - 0.5 - size, ring = new Float32Array(size + 1); let low = 0;
+  for (let i = 0; i < size; i++) { low += (noise() - low) * 0.55; ring[i] = low; } const hit = Math.max(2, Math.round(size * 0.21)); const shape = ring.slice(); for (let i = 0; i < size; i++) ring[i] = shape[i] - shape[(i + size - hit) % size] * 0.8;
+  const lose = Math.pow(0.001, len / RATE / (midi < 55 ? 2.6 : 1.9)); let i = 0, was = 0, ap = 0, prev = 0;
+  for (let k = 0; k < n; k++) { const v = ring[i], mean = (v * 0.62 + was * 0.38) * lose; was = v; const c = (1 - frac) / (1 + frac), y = c * mean + prev - c * ap; prev = mean; ap = y; ring[i] = y; i = (i + 1) % size; out[k] = v; }
+  return finish(out, 0.5, 0.004, 0.25);
+}
+function finish(out, peak, attack = 0.002, tail = 0.05) { let m = 0; for (const v of out) m = Math.max(m, Math.abs(v)); const a = RATE * attack, z = RATE * tail; for (let i = 0; i < out.length; i++) out[i] *= (peak / (m || 1)) * Math.min(1, i / a) * Math.min(1, (out.length - 1 - i) / z); return out; }
+const wave = (sec, f, peak, attack, tail) => { const out = new Float32Array(Math.round(RATE * sec)); for (let i = 0; i < out.length; i++) out[i] = f(i / RATE, i); return finish(out, peak, attack, tail); };
+const TAU2 = Math.PI * 2;
+
+function thump(midi, hard) { // low enough to be felt, with enough above it for the small speaker of a phone
+  const f = NOTE(midi); let p = 0, lp = 0; return wave(0.42, (t) => { const q = f * (1 + 1.6 * Math.exp(-t * 34)); p += q / RATE; lp += (noise() - lp) * 0.09; return Math.sin(p * TAU2) * Math.exp(-t * 11) + 0.5 * Math.sin(p * 2 * TAU2) * Math.exp(-t * 15) + 0.32 * Math.sin(p * 3 * TAU2) * Math.exp(-t * 21) + lp * (hard ? 1.6 : 0.7) * Math.exp(-t * 46); }, hard ? 0.95 : 0.7, 0.003, 0.08);
+}
+const bright = (f, list, d) => (t) => list.reduce((a, [q, v, k]) => a + Math.sin(t * f * q * TAU2) * v * Math.exp(-t * d * k), 0);
+const MAKE = {
+  draw: () => { let a = 0, b = 0; return wave(0.5, (t) => { const n = noise(), c = 0.12 + 0.5 * Math.min(1, t / 0.2); a += (n - a) * c; b += (a - b) * c * 0.4; return (a - b) * Math.exp(-t * 7) * Math.min(1, t * 14) + 0.35 * Math.sin(t * 2900 * TAU2) * Math.exp(-t * 9) * Math.min(1, t * 9) + 0.2 * Math.sin(t * 4370 * TAU2) * Math.exp(-t * 12) * Math.min(1, t * 9); }, 0.3); },
+  sheathe: () => { let a = 0, b = 0; return wave(0.34, (t) => { const c = 0.5 - t; a += (noise() - a) * Math.max(0.08, c); b += (a - b) * 0.1; return (a - b) * Math.min(1, t * 20) * Math.exp(-t * 5) + (t > 0.24 ? noise() * 0.5 * Math.exp(-(t - 0.24) * 90) : 0); }, 0.24); },
+  clang: () => { const f = bright(610, [[1, 1, 1], [2.32, 0.7, 1.4], [3.9, 0.5, 2], [5.43, 0.35, 2.6], [7.1, 0.2, 3]], 5); return wave(0.8, (t) => f(t) + noise() * 0.6 * Math.exp(-t * 90), 0.36); },
+  thud: () => { let l = 0; return wave(0.28, (t) => { l += (noise() - l) * 0.07; return l * 3 * Math.exp(-t * 18) + Math.sin(TAU2 * 96 * t * (1 - t * 0.6)) * Math.exp(-t * 16); }, 0.55); },
+  crack: () => { let l = 0; return wave(0.3, (t) => { const n = noise(); l += (n - l) * 0.4; return l * (Math.exp(-t * 60) + 0.7 * Math.exp(-Math.abs(t - 0.05) * 90) + 0.4 * Math.exp(-Math.abs(t - 0.1) * 70)); }, 0.6); },
+  splash: () => { let l = 0, b = 0; return wave(0.75, (t) => { const c = 0.5 * Math.exp(-t * 4) + 0.05; l += (noise() - l) * c; b += (l - b) * 0.03; return (l - b) * Math.min(1, t * 60) * Math.exp(-t * 5.5); }, 0.4); },
+  drip: () => wave(0.5, (t) => [0, 0.17, 0.31].reduce((a, q, i) => { const u = t - q; return u < 0 ? a : a + Math.sin(TAU2 * u * (900 + i * 170 + u * 3200)) * Math.exp(-u * 42); }, 0), 0.18),
+  bleat: () => { let p = 0, y1 = 0, y2 = 0; return wave(0.62, (t) => { const f = 395 + 34 * Math.sin(TAU2 * 11 * t) - 70 * t; p = (p + f / RATE) % 1; const x = (p * 2 - 1) * (0.8 + 0.3 * Math.sin(TAU2 * 11 * t)); const r = 0.965, w = TAU2 * 1250 / RATE, y = x + 2 * r * Math.cos(w) * y1 - r * r * y2; y2 = y1; y1 = y; return (y * 0.1 + x * 0.3) * Math.min(1, t * 16) * Math.min(1, (0.62 - t) * 7); }, 0.2, 0.01, 0.08); },
+  knock: () => { let l = 0; return wave(0.75, (t) => { l += (noise() - l) * 0.16; let a = 0; for (const q of [0, 0.22, 0.44]) { const u = t - q; if (u >= 0) a += (Math.sin(TAU2 * 210 * u) + 0.6 * Math.sin(TAU2 * 340 * u) + l * 2) * Math.exp(-u * 42); } return a; }, 0.5); },
+  creak: () => { let p = 0; return wave(0.9, (t) => { p += (55 + 60 * t + 16 * Math.sin(t * 13)) / RATE; const q = p % 1; return Math.exp(-q * 14) * Math.sin(q * TAU2 * 9) * Math.sin(Math.min(1, t / 0.9) * Math.PI); }, 0.16, 0.02, 0.1); },
+  boing: () => { let p = 0; return wave(0.7, (t) => { p += (240 + 70 * Math.sin(TAU2 * 8 * t) * Math.exp(-t * 3)) / RATE; return (Math.sin(p * TAU2) + 0.5 * Math.sin(p * TAU2 * 2.01)) * Math.exp(-t * 5); }, 0.26); },
+  wall: () => { let l = 0; return wave(1.1, (t) => { l += (noise() - l) * 0.05; const w = Math.max(0, Math.sin(t * 34)); return l * (0.6 + w) * Math.sin(Math.min(1, t / 1.1) * Math.PI); }, 0.22, 0.05, 0.2); },
+  pat: () => { let l = 0; return wave(0.4, (t) => { l += (noise() - l) * 0.04; return Math.sin(TAU2 * (120 - 60 * t) * t) * Math.exp(-t * 14) + l * 1.4 * Math.exp(-t * 26); }, 0.6, 0.008); },
+};
+// four bars of four beats; the bass walks with the heart, the string answers between two beats: [part of the beat, how many notes above the bass, loudness]
+const BASS = { calm: [38, 38, 45, 43, 43, 43, 47, 45, 47, 47, 42, 43, 45, 45, 40, 37], wild: [38, 38, 41, 38, 36, 36, 43, 36, 34, 34, 41, 34, 33, 33, 37, 40] };
+const TUNE = {
+  slow: [[[0, 74, 0.8], [0.5, 69, 0.4]], [[0.5, 78, 0.6]], [[0, 76, 0.7]], [[0.5, 74, 0.45]], [[0, 71, 0.8], [0.5, 67, 0.4]], [[0.5, 74, 0.6]], [[0, 78, 0.7]], [[0.5, 76, 0.5]], [[0, 74, 0.8], [0.5, 71, 0.4]], [[0.5, 66, 0.5]], [[0, 71, 0.7]], [[0.5, 74, 0.5]], [[0, 73, 0.75], [0.5, 69, 0.4]], [[0.5, 76, 0.55]], [[0, 69, 0.7]], [[0.5, 73, 0.45]]],
+  mid: [[[0, 74, 0.8]], [[0, 69, 0.55], [0.5, 71, 0.5]], [[0, 73, 0.6], [0.5, 74, 0.5]], [[0, 76, 0.75]], [[0, 74, 0.8]], [[0, 71, 0.55], [0.5, 67, 0.5]], [[0, 71, 0.6], [0.5, 73, 0.5]], [[0, 74, 0.7]], [[0, 78, 0.8]], [[0, 76, 0.55], [0.5, 74, 0.5]], [[0, 73, 0.6], [0.5, 71, 0.5]], [[0, 74, 0.7]], [[0, 73, 0.75], [0.5, 71, 0.4]], [[0, 69, 0.6]], [[0, 76, 0.65], [0.5, 73, 0.5]], [[0, 69, 0.55]]],
+  fast: [[[0, 74, 0.8], [0.5, 74, 0.4]], [[0, 77, 0.65], [0.5, 74, 0.4]], [[0, 76, 0.7], [0.5, 74, 0.4]], [[0, 81, 0.8], [0.5, 77, 0.45]], [[0, 72, 0.75], [0.5, 72, 0.4]], [[0, 76, 0.6], [0.5, 72, 0.4]], [[0, 79, 0.7], [0.5, 76, 0.45]], [[0, 72, 0.7], [0.5, 76, 0.4]], [[0, 74, 0.75], [0.5, 70, 0.4]], [[0, 77, 0.6], [0.5, 74, 0.4]], [[0, 82, 0.8], [0.5, 77, 0.45]], [[0, 74, 0.7], [0.5, 70, 0.4]], [[0, 73, 0.75], [0.5, 69, 0.4]], [[0, 76, 0.65], [0.5, 73, 0.4]], [[0, 79, 0.75], [0.5, 76, 0.45]], [[0, 73, 0.7], [0.5, 81, 0.5]]],
+};
+const wanted = [...new Set([...BASS.calm, ...BASS.wild])].flatMap((m) => [['t' + m, () => thump(m, false)], ['h' + m, () => thump(m, true)]]).concat([...new Set([...Object.values(TUNE).flat(2).map((q) => q[1]), 50, 57, 62, 66, 69, 74])].map((m) => ['p' + m, () => pluck(m)]), Object.entries(MAKE));
+const soundTodo = () => { const w = wanted.shift(); if (w) try { samples[w[0]] = w[1](); } catch { /* silence, then */ } return !!w; };
+
+const sound = { ctx: null, on: true, out: null, heard: 0, failed: false, buffers: {}, step: 0 };
+function wake() { // called when a finger lifts: only then is a browser willing
+  if (sound.failed || !sound.on) return;
+  try {
+    if (!sound.ctx) { const A = window.AudioContext || window.webkitAudioContext; if (!A) { sound.failed = true; return; } sound.ctx = new A({ latencyHint: 'interactive' }); const c = sound.ctx.createDynamicsCompressor(), v = sound.ctx.createGain(); c.threshold.value = -14; c.ratio.value = 4; v.gain.value = 0.85; v.connect(c); c.connect(sound.ctx.destination); sound.out = v; }
+    if (sound.ctx.state !== 'running') sound.ctx.resume?.()?.catch?.(() => {});
+  } catch { sound.failed = true; }
+}
+function hush() { try { if (sound.ctx?.state === 'running') sound.ctx.suspend()?.catch?.(() => {}); } catch { /* nothing to do */ } }
+function sing(name, vol = 1, later = 0, rate = 1, pan = 0) {
+  const { ctx } = sound; if (!ctx || !sound.on || sound.failed || ctx.state !== 'running') return;
+  try {
+    let b = sound.buffers[name]; if (!b) { let q = samples[name]; if (!q) { const i = wanted.findIndex((w) => w[0] === name); if (i < 0) return; q = samples[name] = wanted.splice(i, 1)[0][1](); } b = sound.buffers[name] = ctx.createBuffer(1, q.length, RATE); b.copyToChannel(q, 0); }
+    const n = ctx.createBufferSource(), v = ctx.createGain(); n.buffer = b; n.playbackRate.value = rate; v.gain.value = vol; n.connect(v); if (pan && ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = pan; v.connect(p); p.connect(sound.out); } else v.connect(sound.out);
+    n.start(ctx.currentTime + later); sound.heard++;
+  } catch { sound.failed = true; }
+}
+// One beat: the bass now, and what the string has to say until the next one.
+function beatSound(mood, period, tapped, how) { // how: 'all', 'heart' (nothing else is left at night)
+  const i = sound.step % 16, bass = (mood === 'fast' ? BASS.wild : BASS.calm)[i]; if (how === 'all') sound.step++;
+  const quiet = how === 'heart' ? 0.75 : 0.9; sing((tapped ? 'h' : 't') + (how === 'heart' ? 38 : bass), tapped ? 1 : quiet); sing('t' + (how === 'heart' ? 38 : bass), quiet * 0.42, Math.min(0.24, period * 0.34), 1.12);
+  if (how !== 'all') return; for (const [at, m, v] of TUNE[mood][i]) sing('p' + m, v * 0.5, at * period, 1, (m - 74) * 0.03);
+}
+function chord() { [50, 57, 62, 66, 69, 74].forEach((m, i) => sing('p' + m, 0.42, i * 0.09)); }
+const allSamples = () => { while (soundTodo()); return samples; };
+return { soundTodo, sound, wake, hush, sing, beatSound, chord, allSamples };
+})();
+
+const in_main = (() => {
+// Brings it together: the glass, the thumb, the clock, the pause page, and what is remembered.
+const { C } = in_constants;
+const { clamp, paper } = in_paper;
+const { run: runHeart } = in_heart;
+const { PLACES } = in_story;
+const { cancel, lift, load, save, start, step, touch } = in_sim;
+const { drawLine, drawStage, forget, layout, paintNext, show, stageSize } = in_stage;
+const { drawBeam, drawFinger, drawInside, drawPalm, drawTouches, insideTodo, layoutInside } = in_inside;
+const { beatSound, chord, hush, sing, sound, soundTodo, wake } = in_sound;
+
+const glass = document.getElementById('glass'), g = glass.getContext('2d', { alpha: false }), page = document.getElementById('pause');
+const KEY = 'betweenbeats', store = { get: (k) => { try { return localStorage.getItem(`${KEY}.${k}`); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(`${KEY}.${k}`, v); } catch { /* not remembered, then */ } } };
+const asked = new URLSearchParams(location.search).get('version'); let version = asked === 'b' || asked === 'a' ? asked : store.get('version') === 'b' ? 'b' : 'a';
+sound.on = store.get('sound') !== 'off'; let shakes = store.get('vibration') !== 'off';
+
+let H = 839, k = 1, left = 0, topY = 0, s = null, resting = false, paused = false, lastSave = 0, now = 0, title = 1, again = 0;
+const touches = [], light = { beat: 0, chest: 0, tap: 0, squeeze: 0, hot: 0, cool: 0, hold: 0, before: 0, up: 1, strength: 1, chest0: [206, 300] }, at = { beat: -9, hard: false }, hint = { kind: 'touch', t: 0, on: 0, done: false }; let palm = 0, away = 0;
+
+let aside = null, veil = 0; // his own day, as it was saved, while he sees the opening again; and the dark through which he goes back to it
+function begin(known) { aside = null; s = start({ known, version }); resting = false; forget(); again = 0; keep(); }
+function seeAgain() { // nothing of what he sees now is kept, unless he was no further than the opening himself, or his day was over
+  const day = aside || (/^open\.|^night\.end$/.test(s.place) ? null : save(s)); if (!day) { store.set('seen', '0'); begin(false); return; }
+  aside = day; veil = 0; s = start({ known: false, version }); resting = false; forget();
+}
+function keep() { if (aside) return; store.set('game.' + version, save(s)); lastSave = now; }
+function wakeUp(own) { // a closed page opens where it was, and so does the other version: each has its own day
+  const was = own || store.get('game.' + version), old = was && load(was);
+  if (old && old.version === version) { aside = null; s = old; forget(); resting = s.place !== 'open.rest' && s.place !== 'night.end'; if (s.place === 'night.end') begin(true); } else begin(store.get('seen') === '1');
+}
+
+function fit() {
+  const w = innerWidth, h = innerHeight; if (!w || !h) return; const high = w / h > 0.6 ? 839 : clamp(Math.round((h * C.W) / w), 690, 980), scale = Math.min(w / C.W, h / high), dpr = Math.min(2, (devicePixelRatio || 1));
+  const wide = Math.round(C.W * scale), tall = w / h > 0.6 ? Math.round(high * scale) : Math.min(h, Math.ceil(high * scale)); left = Math.round((w - wide) / 2); topY = Math.round((h - tall) / 2); k = scale;
+  const px = Math.round(wide * dpr), py = Math.round(tall * dpr); if (glass.width !== px || glass.height !== py) { glass.width = px; glass.height = py; }
+  for (const e of [glass, page]) Object.assign(e.style, { left: left + 'px', top: topY + 'px', width: wide + 'px', height: tall + 'px' });
+  const q = px / C.W; if (high !== H || q !== paper.k || !fit.done) { H = high; paper.k = Math.min(2, q); layout(H); layoutInside(H, stageSize().S); fit.done = true; }
+}
+
+// ---- the thumb --------------------------------------------------------------------------------------------------------
+let thumb = null; // the finger that plays, or null
+const spot = (e) => [(e.clientX - left) / k, (e.clientY - topY) / k], onMark = ([x, y]) => x > 336 && y < 70;
+addEventListener('pointerdown', (e) => {
+  if (paused || (e.pointerType === 'mouse' && e.button !== 0)) return; e.preventDefault();
+  if (thumb) { if (e.pointerId !== thumb.id) stopTouch(); return; } // a second finger: nothing more is meant
+  const p = spot(e); thumb = { id: e.pointerId, p, mark: onMark(p) }; if (thumb.mark) return;
+  touches.push({ x: p[0], y: p[1], t: now }); if (touches.length > 8) touches.shift(); lastTouch = now;
+  if (s.place === 'night.end') { if (again >= 1) { thumb.used = true; begin(true); } return; }
+  if (resting) { resting = false; s.heart.run = []; s.heart.at = -9; } // no pair with a touch from before the rest
+  touch(s); drain(); // the beat is there before the next picture is drawn
+}, { passive: false });
+function stopTouch() { if (!thumb) return; if (!thumb.mark) cancel(s); thumb = { ...thumb, gone: true }; }
+addEventListener('pointerup', (e) => { wake(); if (!thumb || e.pointerId !== thumb.id) return; const q = thumb; thumb = null; lastTouch = now; if (q.gone || q.used) return; if (q.mark) { if (onMark(spot(e))) openPause(); return; } lift(s); drain(); });
+addEventListener('pointercancel', (e) => { if (thumb && e.pointerId === thumb.id) { stopTouch(); thumb = null; } });
+for (const n of ['contextmenu', 'selectstart', 'dragstart', 'gesturestart', 'dblclick']) addEventListener(n, (e) => e.preventDefault());
+for (const n of ['touchstart', 'touchmove']) document.addEventListener(n, (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+let lastTouch = -9;
+
+// ---- pause ------------------------------------------------------------------------------------------------------------
+const rows = () => [
+  ['Go on', '', closePause],
+  ['Begin again', '', () => { begin(true); closePause(); }],
+  ['See the opening again', '', () => { seeAgain(); closePause(); }],
+  ['Sound', sound.on ? 'on' : 'off', () => { sound.on = !sound.on; store.set('sound', sound.on ? 'on' : 'off'); if (sound.on) wake(); }],
+  ['Vibration', shakes ? 'on' : 'off', () => { shakes = !shakes; store.set('vibration', shakes ? 'on' : 'off'); if (shakes) shake(12); }],
+  [version === 'b' ? 'Play the first version' : 'Other version: hold a beat back', '', () => { keep(); version = version === 'b' ? 'a' : 'b'; store.set('version', version); wakeUp(); closePause(); }],
+];
+function paintPause() {
+  page.replaceChildren(Object.assign(document.createElement('h1'), { textContent: 'Between Beats' }), ...rows().map(([text, value, act]) => {
+    const row = document.createElement('div'), v = document.createElement('span'); row.append(text, v); v.textContent = value; let mine = null;
+    row.addEventListener('pointerdown', (e) => { mine = e.pointerId; row.className = 'lit'; }); row.addEventListener('pointercancel', () => { mine = null; row.className = ''; });
+    row.addEventListener('pointerup', (e) => { row.className = ''; if (mine !== e.pointerId) return; mine = null; const r = row.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return; act(); if (paused) paintPause(); }); return row;
+  }));
+}
+function openPause() { if (paused) return; paused = true; keep(); cancel(s); paintPause(); page.style.display = 'flex'; setTimeout(() => { if (paused) hush(); }, 60); }
+function closePause() { paused = false; page.style.display = 'none'; thumb = null; lastTime = 0; wake(); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stopTouch(); thumb = null; keep(); hush(); if (!paused && s.place !== 'open.rest' && s.place !== 'night.end') resting = true; } else { lastTime = 0; if (sound.ctx && !paused) wake(); } });
+addEventListener('pagehide', keep); addEventListener('resize', fit); addEventListener('blur', () => { stopTouch(); });
+
+// ---- what happens ---------------------------------------------------------------------------------------------------------
+const shake = (ms) => { if (shakes && navigator.userActivation?.hasBeenActive !== false) try { navigator.vibrate?.(ms); } catch { /* not here */ } };
+const LOUD = { draw: 0.5, sheathe: 0.5, clang: 0.7, thud: 0.7, crack: 0.8, splash: 0.8, drip: 0.7, bleat: 0.55, knock: 0.9, creak: 0.7, boing: 0.6, wall: 0.8, pat: 0.9 };
+function onBeat(e) {
+  at.beat = now; at.hard = e.tapped; light.up = 0; light.strength = e.tapped ? 1 : 0.55; light.chest0 = [...show.chest]; shake(e.tapped ? 14 : 7);
+  beatSound(s.mood, s.heart.period, e.tapped, s.night || s.place === 'open.rest' ? 'heart' : 'all');
+}
+function drain() {
+  for (const e of s.ev) {
+    if (e.k === 'beat') onBeat(e); else if (LOUD[e.k]) { sing(e.k, LOUD[e.k]); if (['clang', 'thud', 'crack', 'splash', 'pat'].includes(e.k)) shake(18); }
+    else if (e.k === 'known') store.set('seen', '1'); else if (e.k === 'place') { if (e.place === 'night.end') { chord(); store.set('seen', '1'); } keep(); }
+  }
+  s.ev.length = 0;
+}
+
+// ---- the picture ----------------------------------------------------------------------------------------------------------
+let lastTime = 0, rest = 0, first = true;
+const near = (a, b, dt, w) => b + (a - b) * Math.exp(-w * dt);
+function frame(time) {
+  requestAnimationFrame(frame); if (paused) return; time /= 1000; const dt = lastTime ? clamp(time - lastTime, 0, 0.1) : 1 / 60; lastTime = time; now += dt;
+  if (resting) { for (const e of runHeart(s.heart, dt)) if (e.k === 'beat') onBeat(e); } // the world waits; the heart does not
+  else { rest += dt; while (rest >= C.STEP) { step(s); rest -= C.STEP; } drain(); if (now - lastSave > 2) keep(); }
+  veil = clamp(veil + (aside && s.place === 'road.1' ? dt : -dt) / 0.7); if (aside && veil >= 1) { drain(); wakeUp(aside); } // he has set off: the opening is over
+  draw(resting ? 0 : dt, dt); if (first) { first = false; } else if (!insideTodo()) if (!paintNext()) soundTodo();
+}
+
+function draw(dt, real) {
+  const u = now - at.beat, dark = s.version === 'b' && s.held; light.beat = Math.exp(-u / (at.hard ? 0.26 : 0.2)) * (at.hard ? 1 : 0.62); light.squeeze = Math.exp(-u / 0.13) * (at.hard ? 1 : 0.6) - 0.28 * Math.exp(-((u - 0.3) ** 2) / 0.012); light.tap = at.hard ? Math.exp(-u / 0.12) : 0;
+  light.chest = Math.max(light.beat * 0.75, u > 0.05 ? Math.exp(-(u - 0.05) / 0.3) * (at.hard ? 1 : 0.6) : 0); light.up = clamp(u / 0.34); light.before = clamp(1 - (s.heart.next - s.heart.t) / 0.1) * (u > 0.15 ? 1 : 0);
+  light.hot = near(light.hot, s.mood === 'fast' ? 1 : s.mood === 'mid' ? 0.22 : 0, real, 9); light.cool = near(light.cool, s.mood === 'slow' && !s.night ? 0.85 : 0, real, 6); light.hold = near(light.hold, dark ? 1 : s.resting ? 0.75 : 0, real, dark ? 16 : s.resting ? 8 : 22);
+  g.setTransform(glass.width / C.W, 0, 0, glass.width / C.W, 0, 0); g.imageSmoothingQuality = 'medium';
+  const lamp = { ...light, veil: veil * veil * (3 - 2 * veil), hold: s.version === 'b' ? light.hold : 0, rest: s.version === 'b' ? 0 : light.hold, hot: s.mood === 'fast' || light.hot > 0.22 ? clamp((light.hot - 0.22) / 0.78) : 0 };
+  drawStage(g, s, resting ? 1 : rest / C.STEP, dt, lamp); drawInside(g, s, light, real);
+  drawBeam(g, light);
+  palm = near(palm, s.hand, real, 3.2); const pat = s.pats.length ? Math.max(...s.pats.map((q) => Math.max(0, 1 - Math.abs(s.t - q) / 0.17))) : 0; away = near(away, s.place === 'night.asks' ? 1 : 0, real, 4); drawPalm(g, s, palm, Math.max(pat, 0), away * (1 - pat));
+  drawTouches(g, touches, now); while (touches.length && now - touches[0].t > 1) touches.shift();
+  hints(real); if (!resting) drawLine(g, s, real); words(real);
+  if (s.place !== 'night.end') { g.globalAlpha = 0.75; g.fillStyle = '#ffd9a0'; g.fillRect(366, 20, 3.6, 13); g.fillRect(373.5, 20, 3.6, 13); g.globalAlpha = 1; }
+}
+
+function hints(dt) {
+  const p = PLACES[s.place], kind = resting ? 'touch' : p.hold && s.version === 'b' && !s.holds ? (s.held ? null : 'hold') : p.hint, due = resting || (kind && s.nt > (p.hintAt ?? (s.place === 'open.rest' ? 1.2 : p.hold ? 0.9 : 0)) && !(s.known && !p.done && s.nt > 5));
+  if (kind && due && (hint.kind !== kind || hint.on < 0.02)) { if (hint.kind !== kind) hint.on = 0; hint.kind = kind; if (hint.on < 0.02) hint.t = 0; } if (kind === hint.kind) hint.done = !!p.done;
+  const on = due && kind === hint.kind && !(p.done && s.nt > 0.8); hint.t += dt; hint.on = near(hint.on, on ? 1 : 0, dt, on ? 9 : 11); drawFinger(g, hint, hint.on);
+}
+
+function words(dt) { // its name, small and quiet, and at the very end the way back to the beginning
+  const { S } = stageSize(), end = s.place === 'night.end', quiet = end && s.nt > C.end.rest && !thumb && now - lastTouch > C.end.quiet;
+  if (end && quiet) again = clamp(again + dt * 2.5); title = near(title, s.place === 'open.rest' || resting || end ? 1 : 0, dt, 5);
+  g.textAlign = 'center'; g.textBaseline = 'middle'; if (title > 0.01) { g.globalAlpha = title * 0.92; g.font = '27px Georgia, "Noto Serif", serif'; g.shadowColor = 'rgba(40,10,16,.8)'; g.shadowBlur = 10; g.fillStyle = '#fff3d6'; g.fillText('Between Beats', C.W / 2, 104); g.shadowBlur = 0; g.shadowColor = 'transparent'; }
+  if (again > 0.01 && end) { g.globalAlpha = again * 0.9; g.font = '20px Georgia, "Noto Serif", serif'; g.fillStyle = '#ffdca6'; g.fillText('Another day', C.W / 2, S + 46); } g.globalAlpha = 1;
+}
+
+fit(); wakeUp(); requestAnimationFrame(frame);
+return {  };
+})();
+})();
+</script>
+</body>
+</html>
