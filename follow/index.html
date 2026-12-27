@@ -81,6 +81,7 @@ const C = {
   SPLASH_LOOK: 1.2, // and this long after he has gone in
   CALL: 26, // the light has to move this far to call somebody who got up in it
   CALL_WAIT: 1.5, // or has to go on resting there this long, while he is looked at
+  LEAVE: 0.8, // the last picture of the opening seen again goes dark
   OVER_WAIT: 1.1, // from the last one in to the last picture
 };
 
@@ -1060,7 +1061,8 @@ const SEAT = { child: 0, wolf: 1, fiddler: 2, collector: 3 };
 // The ways on wait for the picture, and for a thumb that has been still: tapping once a second is not an answer yet.
 // A thumb that lay on the glass for a while and was lifted is not tapping: a moment is enough.
 // With a line he has not seen before they wait until it has stood there for a moment.
-const READY = 0.7, NEW = 1.5, STILL = 1, LIFTED = 0.3;
+// After the opening seen again there is no way on to choose: it stands SHOWN long, and he is back in his night.
+const READY = 0.7, NEW = 1.5, STILL = 1, LIFTED = 0.3, SHOWN = 4;
 
 const LINES = {
   allWet: ['child', 'We were all following you.'],
@@ -1079,11 +1081,12 @@ function lineFor(sim) {
 
 class Ending {
   constructor(view) { this.view = view; this.back = null; this.t = 0; }
-  start(sim, read = []) {
+  start(sim, read = [], shown = false) {
     this.t = 0; this.sim = sim; this.lit = null; this.pressed = null;
     this.back ??= this.paint();
     this.line = lineFor(sim);
-    this.need = read.includes(this.line[1]) ? READY : NEW;
+    this.shownOnly = shown;
+    this.need = shown ? SHOWN : read.includes(this.line[1]) ? READY : NEW;
     const n = sim.walkers.length, inside = sim.walkers.filter((w) => w.st === 'home'), outside = sim.walkers.filter((w) => w.st === 'bog');
     const kinds = sim.walkers.map((w) => w.kind).sort((a, b) => SEAT[a] - SEAT[b]);
     this.seats = kinds.map((_, i) => WIN.x + (WIN.w * (i + 0.5)) / n);
@@ -1106,7 +1109,7 @@ class Ending {
     this.t += dt;
     const t = this.t, ready = t > this.need && quiet > (rested ? LIFTED : STILL);
     this.open = this.open && t > READY ? true : ready;
-    const to = this.open ? 1 : t > READY ? 0.4 : 0; // seen at once, bright when they can be taken
+    const to = this.shownOnly ? 0 : this.open ? 1 : t > READY ? 0.4 : 0; // seen at once, bright when they can be taken
     this.shown = (this.shown || 0) + (to - (this.shown || 0)) * (1 - Math.exp(-9 * dt));
     if (t < 0.05) { this.shown = 0; this.open = false; }
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
@@ -2019,7 +2022,7 @@ const { Sound } = $audio_js;
 const { Ending } = $ending_js;
 const { Hints } = $hints_js;
 const { Input, MARK } = $input_js;
-const { Q } = $paint_js;
+const { Q, smooth } = $paint_js;
 const { newNight, step } = $sim_js;
 const { View } = $view_js;
 
@@ -2031,8 +2034,10 @@ let H = C.H_MIN, scale = 1, left = 0, top0 = 0;
 
 const keep = { opened: false, sound: true, buzz: true, relative: false, noted: false, read: [] }; // read: the last lines he has seen
 let sim = null;
+let mine = null; // {sim, light}: the night he was in, while he sees the opening again; only this is kept meanwhile
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify({ shape: SHAPE, keep, sim: { ...sim, events: [], light: { ...sim.light, on: false } }, light: { x: input.light.x, y: input.light.y } })); } catch { /* then it is not kept */ }
+  const { sim: s, light: l } = mine || { sim, light: input.light };
+  try { localStorage.setItem(KEY, JSON.stringify({ shape: SHAPE, keep, sim: { ...s, events: [], light: { ...s.light, on: false } }, light: { x: l.x, y: l.y } })); } catch { /* then it is not kept */ }
 }
 function load() {
   try {
@@ -2047,6 +2052,7 @@ function load() {
 
 const view = new View(), ending = new Ending(view), hints = new Hints(), sound = new Sound();
 let scene = 'moor', veil = 0, touched = false, greeting = true, late = 0, paused = false, dirty = false;
+let clear = 0.13, leaving = 0; // how slowly the dark lifts; how long he has been leaving the opening he saw again
 
 const input = new Input(stage, {
   place: (x, y) => ({ x: (x - left) / scale, y: (y - top0) / scale }),
@@ -2060,11 +2066,31 @@ const input = new Input(stage, {
 function begin(night, opening) {
   sim = newNight(night, opening, !keep.noted);
   input.light.x = sim.light.x; input.light.y = sim.light.y;
-  scene = 'moor'; veil = 1; touched = false; late = 0;
+  scene = 'moor'; veil = 1; clear = 0.13; leaving = 0; touched = false; late = 0;
   view.reset(sim); hints.reset(); ending.t = 0;
   dirty = true;
 }
+function seeOpening() { // whoever was no further than the opening himself loses nothing: what he sees now is his
+  if (!mine && !sim.open) mine = { sim, light: { x: input.light.x, y: input.light.y } };
+  if (!mine) keep.opened = false;
+  begin(0, true);
+}
+function enter(s, light) { // into a night as he left it
+  sim = s; sim.events = []; sim.light.on = false; sim.mid = 1;
+  input.light.x = light.x; input.light.y = light.y;
+  view.reset(sim); hints.reset();
+  scene = sim.over ? 'end' : 'moor';
+  if (sim.over) ending.start(sim, keep.read);
+}
+function goBack() {
+  const { sim: s, light } = mine;
+  mine = null; leaving = 0; veil = 1; clear = 0.4; late = 0;
+  input.drop();
+  enter(s, light);
+  dirty = true;
+}
 function choose(what, p) {
+  if (mine) return; // that picture only shows how it ends
   if (what === 'press') ending.pressed = ending.open ? ending.way(p, H) : null;
   else {
     const way = ending.pressed;
@@ -2083,7 +2109,7 @@ function happened(e) {
   if (e.type === 'splash') buzz(22);
   else if (e.type === 'fright') buzz(12);
   else if (e.type === 'enter') buzz(8);
-  if (e.type === 'over') { scene = 'end'; veil = 1; keep.opened = true; ending.start(sim, keep.read); dirty = true; }
+  if (e.type === 'over') { scene = 'end'; veil = 1; if (!mine) keep.opened = true; ending.start(sim, keep.read, !!mine); dirty = true; }
 }
 
 // ---- one picture -------------------------------------------------------------------------------------------------------
@@ -2099,7 +2125,7 @@ function advance(dt) {
     for (const w of sim.walkers) { w.ox = w.x; w.oy = w.y; }
     step(sim, C.STEP, input.take());
     for (const e of sim.events.splice(0)) happened(e);
-    if (sim.open && sim.open.step === 'done') keep.opened = true;
+    if (!mine && sim.open && sim.open.step === 'done') keep.opened = true;
   }
   sim.mid = late / C.STEP;
 }
@@ -2109,7 +2135,7 @@ function picture(now) {
   last = now;
   if (paused || document.hidden) return;
   advance(dt);
-  veil *= Math.exp(-dt / 0.13);
+  veil *= Math.exp(-dt / clear);
   let music = 0;
   if (scene === 'moor') {
     const L = input.light, still = !!(sim.open && sim.open.still), before = view.who.map((v) => v.phase);
@@ -2127,14 +2153,16 @@ function picture(now) {
     if (!touched && greeting) greet(1); else if (touchedFor < 0.6) greet(1 - (touchedFor += dt) / 0.6);
   } else {
     ending.draw(g, H, dt, input.thumb ? 0 : (now - input.lastTouch) / 1000, input.rested);
-    if (ending.t > ending.need && !keep.read.includes(ending.line[1])) { keep.read.push(ending.line[1]); dirty = true; }
+    if (mine && ending.open && (leaving += dt) >= C.LEAVE) goBack();
+    else if (!mine && ending.t > ending.need && !keep.read.includes(ending.line[1])) { keep.read.push(ending.line[1]); dirty = true; }
     if (ending.folk.some((f) => f.in && f.v.kind === 'fiddler')) music = 0.55;
   }
   sound.frame(dt, music);
   g.setTransform(Q, 0, 0, Q, 0, 0); g.globalAlpha = 1;
   g.fillStyle = `rgba(198,222,226,${input.mode === 'mark' ? 0.85 : 0.4})`;
   g.beginPath(); g.roundRect(MARK.x - 6, MARK.y - 7, 3.6, 14, 1.8); g.roundRect(MARK.x + 2.4, MARK.y - 7, 3.6, 14, 1.8); g.fill();
-  if (veil > 0.01) { g.fillStyle = `rgba(4,9,16,${Math.min(1, veil)})`; g.fillRect(0, 0, C.W, H); }
+  const dark = Math.max(veil, smooth(0, C.LEAVE, leaving));
+  if (dark > 0.01) { g.fillStyle = `rgba(4,9,16,${Math.min(1, dark)})`; g.fillRect(0, 0, C.W, H); }
   if (dirty || now - saved > 1500) { dirty = false; saved = now; save(); }
 }
 let touchedFor = 0;
@@ -2160,8 +2188,8 @@ function pause(on) {
   const row = (text, act) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.addEventListener('click', act); page.append(b); };
   const flip = (k, after) => () => { keep[k] = !keep[k]; if (after) after(); save(); pause(true); };
   row('Go on', () => pause(false));
-  row('Begin this night again', () => { begin(sim.night, sim.night === 0 && !keep.opened); pause(false); });
-  row('See the opening again', () => { keep.opened = false; begin(0, true); pause(false); });
+  row('Begin this night again', () => { begin(sim.night, !!mine || (sim.night === 0 && !keep.opened)); pause(false); });
+  row('See the opening again', () => { seeOpening(); pause(false); });
   row(`Sound: ${keep.sound ? 'on' : 'off'}`, flip('sound', () => { sound.on = keep.sound; }));
   row(`Vibration: ${keep.buzz ? 'on' : 'off'}`, flip('buzz', () => buzz(15)));
   row(`The light: ${keep.relative ? 'moves as the thumb moves' : 'just above the thumb'}`, flip('relative', () => { input.relative = keep.relative; }));
@@ -2187,12 +2215,7 @@ const old = load(), asked = new URLSearchParams(location.search).get('version');
 if (asked) keep.relative = asked === 'b';
 sound.on = keep.sound; input.relative = keep.relative;
 fit();
-if (old) {
-  sim = old.sim; sim.events = [];
-  input.light.x = old.light.x; input.light.y = old.light.y;
-  view.reset(sim);
-  if (sim.over) { scene = 'end'; ending.start(sim, keep.read); }
-} else begin(0, true);
+if (old) enter(old.sim, old.light); else begin(0, true);
 sim.mid = 1;
 view.moor(false);
 requestAnimationFrame((t) => { last = t; picture(t); });
