@@ -2,6 +2,7 @@
 //   make      how the page is built, for a game that does not keep its built page in git
 //   tap       where a finger starts it, if not in the middle; press: the button that does
 //   started   says in the page that the game is running after that; null where a game shows nothing of the kind, and then only its opening is checked
+//   plays     the same for the play itself, where something is told before it; lost.mjs taps on until then
 //   asks      how often a start in a browser tab asks for the full screen, if not once; a game that never asks at all is found out by itself
 export const GAMES = [
   { id: 'moth', name: 'A Light for Moth', short: 'Moth', from: 'ALightForMoth', page: 'dist/index.html', make: ['node', 'verify/build.mjs'], color: '#101a17', orientation: 'portrait', display: 'standalone', line: 'Send a wet cat home. A five-minute story, held upright.', skip: /provenance\.md$/,
@@ -17,7 +18,7 @@ export const GAMES = [
   { id: 'orbit', name: 'Tethered Orbit', short: 'Orbit', from: 'TetheredOrbit', page: 'TetheredOrbit.html', color: '#0b0a14', orientation: 'landscape', display: 'fullscreen', line: 'Swing round the core on a line, and let go to fly. Held sideways.',
     started: () => window.__game.ui.started && !window.__game.ui.paused },
   { id: 'friend', name: 'The Load-Bearing Friend', short: 'Load-Bearing', from: 'LoadBearingFriend', page: 'LoadBearingFriend.html', color: '#0c0709', orientation: 'landscape', display: 'fullscreen', line: 'An old ram tells how it was, and every excuse comes true. Held sideways.',
-    started: () => window.__game?.game.mode === 'table' },
+    started: () => window.__game?.game.mode === 'table', plays: () => window.__game.game.mode === 'tale' },
   { id: 'follow', name: 'Follow Me', short: 'Follow Me', from: 'FollowMe', page: 'FollowMe.html', color: '#081124', orientation: 'portrait', display: 'fullscreen', line: 'You are the light on a moor at night, and everybody walks straight towards you. Held upright.',
     tap: [206, 560], started: () => window.followMe.sound.ctx?.state === 'running' },
   { id: 'night', name: 'A Thumb of Night', short: 'Thumb of Night', from: 'ThumbOfNight', page: 'ThumbOfNight.html', color: '#1a1626', orientation: 'portrait', display: 'fullscreen', line: 'It is always four in the afternoon, except under your thumb. Held upright.',
