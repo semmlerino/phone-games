@@ -27,6 +27,8 @@ export const GAMES = [
     tap: [206, 600], started: () => window.__game.sound.ctx?.state === 'running' },
   { id: 'feel', name: 'Fühlen', short: 'Fühlen', from: 'Fuehlen', page: 'Fuehlen.html', color: '#0b0d14', orientation: 'portrait', display: 'fullscreen', line: 'Fence by feel: your blade on theirs, until the lamp goes out. Held upright.',
     tap: [206, 540], started: () => window.__game.sound === 'running' },
+  { id: 'beats', name: 'Between Beats', short: 'Between Beats', from: 'BetweenBeats', page: 'BetweenBeats.html', color: '#1a080d', orientation: 'portrait', display: 'fullscreen', line: 'You are the heart of an old knight, and he takes every beat for a feeling. Held upright.',
+    tap: [206, 660], started: () => /"place":"(?!open\.rest")/.test(localStorage.getItem('betweenbeats.game.a')) },
 ]
 export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
 export const tapOf = (g) => g.tap || [450, 200]
