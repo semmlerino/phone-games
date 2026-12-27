@@ -132,9 +132,9 @@ function rand(s) {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
-function create({ seed = 1, bout = 0, teach = true, seen = 0, b = false, greet = false, fooled = true } = {}) {
+function create({ seed = 1, bout = 0, teach = true, seen = 0, b = false, greet = false, fooled = true, back = 0 } = {}) {
   const s = {
-    seed: seed >>> 0, t: 0, n: 0, b, bout, teach, stage: 0,
+    seed: seed >>> 0, t: 0, n: 0, b, bout, teach, stage: 0, back, from: bout, // back: the bout he was in when he asked for the opening again; from: who leaves when they change
     fooled, // whether he has met the pretended softness before; the first time it comes first
     seen, // how often the shove has been shown and answered; the first two times the world waits
     phase: 'rest', pt: 0, first: true, fresh: true, greet, salute: 0, still: 0, open: false, home: 0, shiver: 0, hit: 0, line: '', auto: 1,
@@ -363,7 +363,7 @@ function step(s, thumb) {
   } else if (s.phase === 'won') {
     settle(s, 1, 0.14);
     if (s.pt >= (s.bout === BOUTS.length - 1 ? 0.2 : K.WON)) {
-      if (s.bout === BOUTS.length - 1) { emit(s, 'end'); go(s, 'end'); } else { s.bout++; s.lost = 0; s.her.leans = 0; s.her.same = 0; s.her.last = ''; emit(s, 'change', { bout: s.bout }); go(s, 'change'); }
+      if (s.bout === BOUTS.length - 1) { emit(s, 'end'); go(s, 'end'); } else { s.from = s.bout; s.bout = Math.max(s.bout + 1, s.back); s.back = 0; s.lost = 0; s.her.leans = 0; s.her.same = 0; s.her.last = ''; emit(s, 'change', { bout: s.bout }); go(s, 'change'); }
     }
   } else if (s.phase === 'change') {
     settle(s, 1, 0.14);
@@ -895,7 +895,7 @@ function makeActing() {
       // who is there
       a.who = BOUTS[s.bout]; a.gone = 0; a.enter = 0; a.lamp = dusk ? 0 : 1; let reach = 0;
       if (s.phase === 'change') {
-        if (t < K.LEAVES) { a.who = BOUTS[s.bout - 1]; a.gone = glide(t / K.LEAVES); a.way = -1; a.lamp = 1; }
+        if (t < K.LEAVES) { a.who = BOUTS[s.from]; a.gone = glide(t / K.LEAVES); a.way = -1; a.lamp = 1; }
         else { a.gone = 1 - glide((t - K.LEAVES) / K.COMES); a.way = 1; a.enter = a.gone; }
         if (dusk) { const u = t - K.LEAVES - K.COMES; reach = u > 0.1 ? 1 : 0; a.lamp = 1 - glide((u - 0.55) / 1); }
       }
@@ -1021,9 +1021,11 @@ let sim, before, after, ahead = 0, last = now(), paused = false, scale = 1, high
 const ui = { time: 0, title: 1, asks: true, finger: null, shown: null, line: null };
 const view = makeView(), acting = makeActing(), sound = makeSound(now);
 
-function start(greet = false) {
-  sim = create({ greet, seed: Math.floor(Math.random() * 1e9), bout: kept.bout, teach: !kept.taught, seen: kept.seen, fooled: kept.fooled, b: kept.b });
-  acting.reset(); sim.stage = kept.taught ? 0 : kept.stage; before = after = look(sim); Object.assign(ui, { time: 0, title: 1, finger: null, shown: null, line: null });
+let replay = false; // the opening seen again: until it is won nothing of it is kept, and then it goes on where he was
+function start(greet = false, opening = false) {
+  replay = opening;
+  sim = create({ greet, seed: Math.floor(Math.random() * 1e9), b: kept.b, ...(opening ? { bout: 0, teach: true, seen: 0, fooled: false, back: kept.bout } : { bout: kept.bout, teach: !kept.taught, seen: kept.seen, fooled: kept.fooled }) });
+  acting.reset(); sim.stage = kept.taught || opening ? 0 : kept.stage; before = after = look(sim); Object.assign(ui, { time: 0, title: 1, finger: null, shown: null, line: null });
 }
 
 function fit() {
@@ -1043,8 +1045,8 @@ let held = { down: false, x: 206, y: 540 };
 const log = []; // what happened, for the checks
 function told(e) {
   log.push(`${e.t.toFixed(3)} ${e.type}${e.by ? ' ' + e.by : ''}`); if (log.length > 400) log.shift();
-  if (e.type === 'won') { if (e.bout === 0) { kept.taught = true; kept.stage = 0; } kept.bout = Math.min(BOUTS.length - 1, e.bout + 1); keep(); }
-  if (e.type === 'tap' && e.by === 'me') { kept.seen = sim.seen; kept.fooled = sim.fooled; if (!kept.taught && sim.bout === 0) kept.stage = Math.min(2, sim.stage + 1); keep(); }
+  if (e.type === 'won') { if (e.bout === 0) { kept.taught = true; kept.stage = 0; } kept.bout = Math.min(BOUTS.length - 1, Math.max(e.bout + 1, replay ? kept.bout : 0)); replay = false; keep(); }
+  if (e.type === 'tap' && e.by === 'me' && !replay) { kept.seen = sim.seen; kept.fooled = sim.fooled; if (!kept.taught && sim.bout === 0) kept.stage = Math.min(2, sim.stage + 1); keep(); }
   if (e.type === 'end') { kept.bout = 0; keep(); }
   acting.told(e, sim); sound.told(e);
   if (e.type === 'again') start();
@@ -1088,10 +1090,10 @@ function pause(on) { if (paused === on) return; paused = on; page.hidden = !on; 
 function rows() {
   page.replaceChildren();
   const row = (text, act) => { const b = document.createElement('button'); b.textContent = text; b.addEventListener('click', act); page.append(b); };
-  const again = (more) => { Object.assign(kept, { bout: 0, stage: 0, ...more }); keep(); start(); pause(false); }, set = () => { keep(); sound.set(kept.sound, kept.buzz); rows(); };
+  const again = () => { Object.assign(kept, { bout: 0, stage: 0 }); keep(); start(); pause(false); }, set = () => { keep(); sound.set(kept.sound, kept.buzz); rows(); };
   row('Go on', () => pause(false));
-  row('Begin again', () => again({}));
-  row('See the opening again', () => again({ taught: false, seen: 0, fooled: false }));
+  row('Begin again', again);
+  row('See the opening again', () => { start(false, true); pause(false); });
   row(`Sound: ${kept.sound ? 'on' : 'off'}`, () => { kept.sound = !kept.sound; set(); });
   row(`Vibration: ${kept.buzz ? 'on' : 'off'}`, () => { kept.buzz = !kept.buzz; set(); });
   row(kept.b ? 'The first version: go round yourself' : 'The other version: push or give way', () => { change(!kept.b); keep(); start(); pause(false); });
