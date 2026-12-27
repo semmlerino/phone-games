@@ -42,6 +42,7 @@ const C = {
   STEP: 1 / 120,
   // the pull
   GRAB: 30,            // the loose end is taken from anywhere this near
+  GRAB_ALONE: 60,      // in the opening, where there is only one
   DRAG: 16,            // less than this only shows
   SLOW: 6.2, FAST: 2.7, RAMP: 32, // points of thumb for one stitch: at the start of a thing, later on, and after how many stitches
   RUN: 90,             // points of thumb for a stretch behind the cloth
@@ -53,6 +54,11 @@ const C = {
   HALF: 0.5, GONE: 0.25, BRIDGE: 0.75, GATE: 6, BANK: 2,
   // times, in seconds
   SEW: 0.85, POSE: 0.45, WON: 1.9, SLIDE: 1.25, RESEW: 0.9, SIGH: 1.0,
+  LOST: 0.7,           // from when on a touch sews a lost panel up again
+  // the same for somebody who sees it for the first time: only once, and never in the way of his thumb
+  FIRST: { WAIT: 0.8, SEW: 1.5, WON: 3, GLAD: 0.7, LOST: 2.6 },
+  LOOK: 1.3,           // so long a new panel stands there before the finger comes to show a thread
+  SHOWN: 1.2,          // a hint that only shows has been seen after a touch this long
   // the second version: a hedge from the thread he has just pulled
   HEDGE: 0.7, HEDGE_LEAST: 18, HEDGE_LONG: 60, HEDGE_MOST: 3,
 }
@@ -425,7 +431,7 @@ function counted(kind, parts) { // how many stitches of these parts come before 
 class Sim {
   constructor({ H = 839, version = 'a', save = null } = {}) {
     this.L = layout(H); this.version = version; this.events = []; this.time = 0
-    this.done = []; this.opened = false; this.sewn = false
+    this.done = []; this.opened = false; this.sewn = false; this.seen = {} // what he has seen once goes by quickly from then on
     if (!save || !this.restore(save)) this.enter(0)
   }
   emit(type, data = {}) { this.events.push({ type, ...data }) }
@@ -435,7 +441,7 @@ class Sim {
     const P = PANELS[index]
     this.scene = 'panel'; this.index = index; this.P = P; this.pull = null; this.owed = false
     this.won = 0; this.lost = 0; this.resew = 0; this.slide = 0; this.scars = []; this.hedges = []; this.needle = null; this.idle = 0; this.taught = false
-    this.advancing = 0; this.moves = 0; this.sewing = null; this.peek = null
+    this.advancing = 0; this.moves = 0; this.sewing = null; this.peek = null; this.advice = null
     this.things = {}; this.threads = []
     P.threads.forEach(([colour, seq, ends, bends = []], t) => {
       const s = []
@@ -457,12 +463,15 @@ class Sim {
   static threadsOf(index) { return PANELS[index].threads.map(([colour, seq]) => [colour, seq.reduce((n, id) => n + FIGURES[kindOf(id.replace('-', ''))].stitches.length, seq.length - 1)]) }
   // a hint waits: the world stands still in any case, and the finger is there from the first moment
   get hint() {
-    if (this.lost > 1.1 && !this.finger) return { kind: 'tap', x: 206, y: this.L.r2 + 84 }
+    if (this.lost > Math.max(1.1, this.losing) && !this.finger) return { kind: 'tap', x: 206, y: this.L.r2 + 84 }
     if (this.scene !== 'panel' || this.pull || this.lost || this.resew || this.won || this.slide) return null
     if (this.index === 0) return this.left('rider') > 0 && (!this.taught || this.idle > 2.6) && this.units[0].out < 100 ? { kind: 'pull', t: 0, end: 0 } : null
     if (this.version === 'b' && this.needle && !this.sewn && !this.advancing) { const u = this.units.filter((v) => this.reaches(v)).sort((a, b) => b.place - a.place)[0]; if (u) { const [x0, , x1, y1] = this.between(u.place); return { kind: 'sew', x: u.place === C.BANK ? 116 : (x0 + x1) / 2 + 12, y: u.place === C.BANK ? this.L.r1 + 34 : y1 - 6 } } }
-    return this.taught ? null : { kind: this.P.hint[0], t: this.P.hint[1], end: this.P.hint[2] }
+    return this.taught ? null : this.advice || { kind: this.P.hint[0], t: this.P.hint[1], end: this.P.hint[2] }
   }
+  get winning() { return this.seen.won || this.P.alone ? C.WON : C.FIRST.WON } // how long what is won stays
+  get losing() { return this.seen.lost ? C.LOST : C.FIRST.LOST }
+  get over() { return !!this.won && !this.P.alone } // nothing hangs out any more
   get view() { // what part of the cloth fills the glass
     const z = this.index === 0 ? 1.72 : 1, L = this.L
     return this.index === 0 ? { z, ox: C.W / 2 - 212 * z, oy: L.H * 0.545 - L.r1 * z } : { z, ox: 0, oy: 0 }
@@ -527,13 +536,13 @@ class Sim {
     if (man && u.horse && u.foot && c === 'walk') man = { ...man, tool: -22 } // a lance is long for a man on foot
     const others = this.goes(u) && !u.out ? this.units.filter((v) => v !== u) : [], blocked = others.some((v) => { const h = v.horse && this.things[v.horse]; return h && (v.stay || !this.goes(v)) && this.left(v.horse) > 0.15 && h.y === at.y && Math.abs(h.x - at.x) < 30 }) ? 60 : others.some((v) => v.place === u.place && !this.goes(v)) ? 34 : 0
     if (sew || (now && !u.state)) u.off = blocked
-    const base = { x: at.x + (u.off || 0) * at.face, y: at.y, face: at.face } // past somebody who has stopped
+    const base = { x: at.x + (u.off || 0) * at.face, y: at.y, face: this.over && this.goes(u) ? -at.face : at.face } // whoever is cut off when it is won turns his back; past somebody who has stopped
     if (u.round && u.place < C.GATE) { // on his way round a hedge
       const to = placeAt(this.L, u.place + 1), w = u.round / (this.around(u.place) + 1)
       base.x += (to.x - at.x) * w; base.y += (to.y - at.y) * w + 11
     }
     if (c === 'seek' && !u.horse) base.face = -at.face // he turns round to look for it
-    if (man) this.go(u.man, { ...base, x: base.x - (u.horse && !u.foot ? 6 * at.face : 0), pose: man, ...(c === 'undone' ? { x: this.things[u.man].x, y: at.y } : {}) }, now, sew && c !== 'undone')
+    if (man) this.go(u.man, { ...base, x: base.x - (u.horse && !u.foot ? 6 * base.face : 0), pose: man, ...(c === 'undone' ? { x: this.things[u.man].x, y: at.y } : {}) }, now, sew && c !== 'undone')
     else if (now && !u.state) this.go(u.man, { ...base, pose: POSES.man.stand }, now, sew)
     if (u.flag) this.go(u.flag, { ...base, pose: c === 'undone' && !this.legs(u) ? POSES.man.dropped : man || this.things[u.man].pose }, now, sew)
     if (u.horse && !u.stay) {
@@ -547,7 +556,7 @@ class Sim {
     const t = this.things[id]
     if (now) { Object.assign(t, to, { anim: null }); return }
     const from = this.sample(t)
-    t.anim = { from, to, t: 0, dur: sew ? C.SEW : C.POSE, sew }
+    t.anim = { from, to, t: sew ? -(this.pace?.[0] || 0) : 0, dur: sew ? this.pace?.[1] || C.SEW : C.POSE, sew }
     Object.assign(t, to)
   }
   sample(t, extra = 0) { // the pose somebody is in now, as a whole
@@ -591,6 +600,7 @@ class Sim {
   bend(th, k) { let r = -1; for (let i = 0; i <= k; i++) if (th.s[i].run) r++; return th.bends[r] || [0, 0] }
   loose() { // every end that hangs out: where it leaves the cloth and where its tip is
     const out = []
+    if (this.over) return out
     this.threads.forEach((th, t) => th.ends.forEach((on, end) => {
       if (!on || th.lo >= th.hi) return
       if (this.pull && this.pull.t === t && this.pull.end === end) return
@@ -606,7 +616,7 @@ class Sim {
   }
   near(sx, sy) { // the loose end within reach of a touch, in screen points
     const v = this.view
-    let best = null, d = C.GRAB
+    let best = null, d = this.P.alone ? C.GRAB_ALONE : C.GRAB
     for (const l of this.loose()) {
       const ax = l.a[0] * v.z + v.ox, ay = l.a[1] * v.z + v.oy, bx = l.tip[0] * v.z + v.ox, by = l.tip[1] * v.z + v.oy
       const u = clamp(((sx - ax) * (bx - ax) + (sy - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1), 0, 1), e = Math.hypot(sx - ax - (bx - ax) * u, sy - ay - (by - ay) * u)
@@ -631,11 +641,12 @@ class Sim {
   down(x, y) {
     if (this.scene !== 'panel' || this.slide || this.resew) return
     this.idle = 0; this.finger = [x, y]
-    if (this.lost) { if (this.lost > 0.7) this.again(); return }
+    if (this.lost) { if (this.lost > this.losing) this.again(); return }
+    if (this.over) { this.finger = null; return } // the picture stays for as long as it takes, whatever he taps
     const l = this.near(x, y)
     if (!l) { this.emit('touch'); if (this.version === 'b') this.sewFrom(x, y); if (!this.sewing) this.peek = this.under(x, y); return }
     this.pull = { t: l.t, end: l.end, x0: x, y0: y, x, y, on: false, part: 0, count: 0, inThing: 0, hi: 0, moved: 0, runs: 0, last: null, since: this.time }
-    if (this.P.hint && this.P.hint[0] === 'look') this.taught = true
+    if (this.advancing) this.showing = false // he is busy with something else: it was not seen, and comes slowly once more
     this.emit('hold', { t: l.t })
   }
   move(x, y) {
@@ -715,13 +726,22 @@ class Sim {
   }
   after(decided) {
     this.notice()
-    if (this.P.alone) return
-    if (!this.units.some((u) => this.reaches(u))) { if (!this.won) { this.won = 1e-6; this.owed = false; this.emit('won') } return }
+    if (this.P.alone || this.units.some((u) => u.place >= C.GATE)) return // somebody is already in the gate
+    if (!this.units.some((u) => this.reaches(u))) {
+      if (this.won) return
+      this.won = 1e-6; this.owed = false; this.emit('won')
+      this.pace = this.seen.won ? [0.1, C.SEW] : [C.FIRST.WAIT, C.SEW]
+      for (const u of this.units) if (this.goes(u)) { u.step++; this.aim(u, false, true) }
+      this.pace = null
+      return
+    }
     if (!decided) return
     this.owed = false; this.advance()
   }
   advance() {
     this.moves++
+    const first = !this.seen.step, [wait, dur] = (this.pace = first ? [C.FIRST.WAIT, C.FIRST.SEW] : [0, C.SEW]) // the first time the thread falls first
+    this.showing = first
     const taken = new Set()
     for (const u of [...this.units].sort((a, b) => b.place - a.place)) {
       if (!this.goes(u)) continue
@@ -731,19 +751,21 @@ class Sim {
       u.place = next; u.step++; taken.add(next)
       this.aim(u, false, true)
     }
-    this.advancing = C.SEW
-    this.emit('advance')
+    this.pace = null
+    this.advancing = wait + dur
+    this.emit('advance', { wait })
   }
 
   // ---- the second version: he can also sew. The thread he has just pulled is in the needle, and it makes a hedge of that length
   sewFrom(x, y) {
     const v = this.view, p = [(x - v.ox) / v.z, (y - v.oy) / v.z]
-    if (!this.needle || this.won || this.index === 0 || p[1] > this.L.r2 + 20 || p[1] < this.L.r1 - 112) return // where nobody walks no hedge is of use
-    this.sewing = { x0: x, y0: y, at: p, pts: [p], long: 0, on: false }
+    if (!this.needle || this.won || this.index === 0 || p[1] < this.L.r1 - 112) return // where nobody walks no hedge is of use
+    this.sewing = { x0: x, y0: y, pts: [p], long: 0, on: false, off: p[1] > this.L.r2 + 20 } // off: he has taken the needle where it rests, and it begins where it comes to the cloth
   }
   sewTo(x, y) {
     const s = this.sewing, v = this.view
     this.idle = 0
+    if (s.off) { const p = [(x - v.ox) / v.z, (y - v.oy) / v.z]; if (p[1] > this.L.r2) return; Object.assign(s, { off: false, x0: x, y0: y, pts: [p] }) }
     if (!s.on && Math.hypot(x - s.x0, y - s.y0) <= C.DRAG) return
     if (!s.on) { s.on = true; this.hedges.push({ colour: this.needle.colour, pts: s.pts, long: 0 }); this.sewn = true }
     const to = [clamp((x - v.ox) / v.z, 26, 386), clamp((y - v.oy) / v.z, this.L.r1 - 112, this.L.r2)], last = s.pts[s.pts.length - 1], d = Math.hypot(to[0] - last[0], to[1] - last[1]), step = Math.min(d, this.needle.left)
@@ -778,7 +800,12 @@ class Sim {
   }
 
   again() { // the panel is sewn up again
-    this.resew = 1e-6; this.lost = 0; this.won = 0; this.owed = false; this.emit('resew')
+    this.resew = 1e-6; this.lost = 0; this.won = 0; this.owed = false; this.emit('resew'); this.seen.lost = 1
+    const came = this.units.find((u) => u.place >= C.GATE)
+    if (came) { // the next try begins with a finger at the one who came through
+      const t = this.things[came.man].thread, th = this.threads[t], end = +(th.seq.indexOf(came.man) > 0)
+      this.advice = { kind: 'pull', t, end: th.ends[end] ? end : 1 - end }; this.taught = false
+    }
     this.from = this.threads.map((t) => [t.lo, t.hi])
     for (const u of this.units) Object.assign(u, { place: u.start, step: 0, lost: false, foot: false, stay: false, flagGone: false, state: '', off: 0, round: 0 })
     this.hedges = []; this.needle = null
@@ -797,6 +824,7 @@ class Sim {
     if (was) p.hi += this.reach(p) - was // when the embroidery itself moves, that pulls nothing out and leaves no slack
     if (this.advancing && (this.advancing -= dt) <= 0) {
       this.advancing = 0
+      if (this.showing) { this.showing = false; this.seen.step = 1 }
       for (const u of this.units) this.aim(u) // feet together again
       if (this.units.some((u) => u.place >= C.GATE)) { this.lost = 1e-6; if (this.pull) this.cancel(); this.emit('lost') }
     }
@@ -808,7 +836,8 @@ class Sim {
       if (w >= 1) { this.resew = 0; this.scars = []; this.emit('ready') }
     }
     if (this.P.alone) this.leaving(dt)
-    if (this.won && !this.slide) { this.won += dt; if (this.won > C.WON && !this.finger && this.idle > 0.9) this.next() }
+    if (p && !p.on && this.time - p.since > C.SHOWN && this.P.hint && this.P.hint[0] === 'look') this.taught = true
+    if (this.won && !this.slide) { this.won += dt; if (this.won > this.winning && !this.finger && (this.over || this.idle > 0.9)) this.next() }
     if (this.slide && (this.slide += dt) >= C.SLIDE) {
       this.slide = 0
       this.emit('ready')
@@ -823,6 +852,7 @@ class Sim {
   }
   next() {
     this.done[this.index] = this.snapshot()
+    if (!this.P.alone) this.seen.won = 1
     if (this.index === 0) this.opened = true
     this.emit('leave')
     if (this.index === 0 && this.aside) { const back = this.aside; this.aside = null; this.done = back.done; this.apply(back.now); this.slide = 1e-6; return } // back to where he was
@@ -858,13 +888,13 @@ class Sim {
     this.done = this.done.slice(); this.enter(0)
   }
   store() {
-    if (this.aside) return { v: 2, scene: 'panel', now: this.aside.now, done: this.aside.done, opened: true }
-    return { v: 2, scene: this.scene, now: this.scene === 'hall' ? null : this.snapshot(), done: this.done, opened: this.opened }
+    if (this.aside) return { v: 2, scene: 'panel', now: this.aside.now, done: this.aside.done, opened: true, seen: this.seen }
+    return { v: 2, scene: this.scene, now: this.scene === 'hall' ? null : this.snapshot(), done: this.done, opened: this.opened, seen: this.seen }
   }
   restore(save) {
     try {
       if (save.v !== 2) return false
-      this.done = save.done || []; this.opened = !!save.opened
+      this.done = save.done || []; this.opened = !!save.opened; this.seen = { ...save.seen }
       if (save.scene === 'hall') { this.apply(this.done[LAST]); this.scene = 'hall'; this.hall = 99 } else this.apply(save.now)
       return true
     } catch { return false }
@@ -1050,7 +1080,7 @@ const HALL_DONE = HALL.DAWN + HALL.BACK + HALL.COME
 function panelPicture(pic, H, saved, k) {
   const s = new Sim({ H }); s.apply(saved); s.L = { ...s.L }
   const h = s.L.r2 + 74, c = canvas(C.W * k, h * k), was = [pic.H, pic.linen, pic.look, pic.flag, pic.glad]
-  pic.H = h; pic.linen = null; pic.look = [-0.4, 0.6]; pic.flag = 0; pic.glad = 0
+  pic.H = h; pic.linen = null; pic.look = [-0.4, 0.6]; pic.flag = 0; pic.glad = 0.19 // it is over: she smiles, and waves no more
   pic.paintCloth(c.g, s, k, true)
   const n = pic.needle.on(c.g, k)
   for (const q of s.scars) n.scar(...q)
@@ -1088,7 +1118,10 @@ function person(g, x, y, h, coat, head, o, t) {
   g.save(); g.translate(x, y); g.fillStyle = 'rgba(40,20,10,.34)'; g.beginPath(); g.ellipse(h * 0.12, 0, h * 0.27, h * 0.045, 0, 0, 7); g.fill()
   g.rotate(sway); g.scale(h / 100, h / 100)
   const c = g.createLinearGradient(-19, 0, 21, 0); c.addColorStop(0, coat[0]); c.addColorStop(0.45, coat[1]); c.addColorStop(1, coat[2])
-  if (o.point) { g.strokeStyle = coat[1]; g.lineWidth = 8.5; g.lineCap = 'round'; g.beginPath(); g.moveTo(o.point * 10, -72); g.lineTo(o.point * 22, -83 + Math.sin(t * 1.3) * 1.2); g.lineTo(o.point * 26, -101 + Math.sin(t * 1.3) * 2); g.stroke(); g.fillStyle = '#d9a77c'; g.beginPath(); g.arc(o.point * 26.4, -105 + Math.sin(t * 1.3) * 2, 3.4, 0, 7); g.fill() }
+  if (o.cheer > 0) for (const q of [-1, 1]) { // both arms go up
+    const c = o.cheer, w = Math.sin(t * 7 + x) * 2.2 * c, ex = q * (11 + 12 * c), ey = -54 - 29 * c, hx = q * (9 + 14 * c) + w, hy = -42 - 64 * c
+    g.strokeStyle = coat[1]; g.lineWidth = 8.5; g.lineCap = g.lineJoin = 'round'; g.beginPath(); g.moveTo(q * 9, -71); g.lineTo(ex, ey); g.lineTo(hx, hy); g.stroke(); g.fillStyle = '#d9a77c'; g.beginPath(); g.arc(hx, hy - 3, 3.6, 0, 7); g.fill()
+  } else if (o.point) { g.strokeStyle = coat[1]; g.lineWidth = 8.5; g.lineCap = 'round'; g.beginPath(); g.moveTo(o.point * 10, -72); g.lineTo(o.point * 22, -83 + Math.sin(t * 1.3) * 1.2); g.lineTo(o.point * 26, -101 + Math.sin(t * 1.3) * 2); g.stroke(); g.fillStyle = '#d9a77c'; g.beginPath(); g.arc(o.point * 26.4, -105 + Math.sin(t * 1.3) * 2, 3.4, 0, 7); g.fill() }
   g.fillStyle = c; g.beginPath(); g.moveTo(-19, -1); g.bezierCurveTo(-18, -30, -15, -48, -14, -62); g.bezierCurveTo(-14, -76, -7, -80, 0, -80); g.bezierCurveTo(7, -80, 14, -76, 14, -62); g.bezierCurveTo(15, -48, 18, -30, 20, -1); g.quadraticCurveTo(0, 3.5, -19, -1); g.fill()
   g.strokeStyle = 'rgba(30,14,10,.24)'; g.lineWidth = 1.3
   for (const q of [-9, -2, 6, 12]) { g.beginPath(); g.moveTo(q * 1.2, -2); g.quadraticCurveTo(q * 0.9, -28, q * 0.6, -50); g.stroke() }
@@ -1130,14 +1163,21 @@ function drawHall(pic, sim) {
   })
   g.setTransform(k, 0, 0, k, 0, 0)
   const foot = H - 62, come = (d) => soft((t - HALL.DAWN - HALL.BACK * 0.62 - d) / 1.5), y = (d) => foot + (1 - come(d)) * 330
-  person(g, 92, y(0.35) - 26, 226, ['#7d8f6a', '#5f7350', '#36422e'], ['#6b4a2c', '#3f2917'], { cap: '#8a4a34', belt: 1 }, sim.time)
+  // first they stand and look; then it is theirs, and their arms go up
+  const joy = (d) => soft((t - HALL_DONE - d) / 0.5), hop = (d, h) => Math.abs(Math.sin(sim.time * 5.4 + d)) * h * joy(d)
+  person(g, 92, y(0.35) - 26 - hop(0.5, 3), 226, ['#7d8f6a', '#5f7350', '#36422e'], ['#6b4a2c', '#3f2917'], { cap: '#8a4a34', belt: 1, cheer: joy(0.5) }, sim.time)
   person(g, 318, y(0.6) - 22, 232, ['#a86a4a', '#8a4d34', '#4c2718'], ['#8c8378', '#564e46'], { point: -1, belt: 1 }, sim.time)
-  person(g, 206, y(0) + 6, 216, ['#8ea2b4', '#647a90', '#384757'], ['#a85a48', '#6e3328'], { kerchief: 1, tilt: 0.06 }, sim.time)
-  person(g, 262, y(0.9) + 24, 128, ['#d0a85a', '#b0843c', '#6a4a1e'], ['#a5703a', '#5f3b1b'], { tilt: -0.08 }, sim.time)
+  person(g, 206, y(0) + 6 - hop(0.8, 3), 216, ['#8ea2b4', '#647a90', '#384757'], ['#a85a48', '#6e3328'], { kerchief: 1, tilt: 0.06, cheer: joy(0.8) }, sim.time)
+  person(g, 262, y(0.9) + 24 - hop(0.1, 11), 128, ['#d0a85a', '#b0843c', '#6a4a1e'], ['#a5703a', '#5f3b1b'], { tilt: -0.08, cheer: joy(0.1) }, sim.time)
   gooseLive(g, 142, y(0.8) + 34, 1.15, sim.time)
   // night goes
   if (dawn < 1 && pic.night) { g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1 - dawn; g.drawImage(pic.night, 0, 0, pic.el.width, pic.el.height); if (pic.table) g.drawImage(pic.table, 0, Math.round((H - 170) * k + dawn * 200 * k)); g.globalAlpha = 1 }
+  if (t > HALL_DONE + 1.6) { // the name once more, as at the beginning: that was it
+    if (!pic.hallKept.name) { const c = (pic.hallKept.name = canvas(C.W * k, 60 * k)), n = pic.needle.on(c.g, k), rand = rng(3); for (const [a, b] of word('LOOSE THREAD', C.W / 2, 20, 17)) { n.under(a[0], a[1], b[0], b[1], 3.8); n.stitch('mred', rand(), a[0], a[1], b[0], b[1], 0.6, 2.7) } n.done() }
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = soft((t - HALL_DONE - 1.6) / 0.9); g.drawImage(pic.hallKept.name, 0, Math.round(118 * k)); g.globalAlpha = 1
+  }
   if (t > HALL_DONE) pic.mark(g)
+  pic.hint(g, sim)
 }
 
 // ---- draw.js
@@ -1347,13 +1387,14 @@ class Picture {
   step(dt, sim) { // things that only please the eye
     this.t += dt
     this.tension *= Math.exp(-dt * 7); this.pluck = (this.pluck || 0) * Math.exp(-dt * 11); this.wake = Math.max(0, this.wake - dt * 1.3)
+    if (sim.pull && this.mourn > this.t) this.mourn = Math.max(this.mourn, this.t + 2.4) // she waits with it until he can look
     this.hold = (sim.pull && !sim.pull.free) || sim.peek ? Math.min(1, this.hold + dt * 6) : Math.max(0, this.hold - dt * 5)
     for (const f of this.flying) f.t += dt / 0.13
     this.flying = this.flying.filter((f) => f.t < 1)
     if (this.sigh !== undefined) this.sigh += dt
     if (!sim.lost) this.sigh = undefined
     this.flag = sim.lost ? Math.min(1, this.flag + dt * 1.6) : Math.max(0, this.flag - dt * 4)
-    this.glad = sim.won ? Math.min(1, this.glad + dt * 2) : Math.max(0, this.glad - dt * 3)
+    this.glad = sim.won > (sim.seen.won ? 0.2 : C.FIRST.GLAD) ? Math.min(1, this.glad + dt * 2) : Math.max(0, this.glad - dt * 3)
     this.hintT += dt
     const floor = this.H - 62
     for (const f of this.falls) {
@@ -1393,7 +1434,7 @@ class Picture {
     this.base = shift
     g.drawImage(this.cloth(sim), Math.round(shift * k), 0)
     this.things(g, sim, extra, shift)
-    if (sim.won > C.WON - 0.12 && !sim.pull) { // the cloth alone, without the light and the hand, for when it is drawn aside
+    if (sim.won > sim.winning - 0.12 && !sim.pull) { // the cloth alone, without the light and the hand, for when it is drawn aside
       const key = sim.threads.map((t) => t.lo + '-' + t.hi).join() + (sim.units[0].out > 300)
       if (!this.leaving || this.leaving.key !== key) { const c = (this.leaving = canvas(this.el.width, this.el.height)); c.key = key; c.g.drawImage(this.el, 0, 0) }
     }
@@ -1418,7 +1459,7 @@ class Picture {
     for (const all of this.groups(sim)) {
       const ids = lit ? all.filter((id) => sim.things[id].thread !== show) : all
       if (!hedged && sim.units.some((u) => all.includes(u.man))) { hedged = true; this.hedges(n.on(g, k * z, ox, oy), sim) }
-      if (!ids.length) continue
+      if (!ids.length) { if (all[0] === 'light' && !sim.left('light')) this.woman(g, sim, n.on(g, k, shift, 0)); continue } // her curtain is gone, she is not
       if (this.still(sim, ids)) { const q = this.keep(sim, ids); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(q.c, Math.round((q.x + ox) * k * z), Math.round((q.y + oy) * k * z)) } else { this.figure(n.on(g, k * z, ox, oy), sim, ids, extra, { warp }); n.done() }
       if (ids[0] === 'light') this.woman(g, sim, n.on(g, k, shift, 0))
     }
@@ -1495,12 +1536,12 @@ class Picture {
     }
   }
   woman(g, sim, n) { // she sees everything he does
-    const y = sim.L.r2, gone = ['roof', 'goose', 'bridge', 'rays', 'sun'].filter((id) => sim.things[id] && sim.left(id) < 0.6), key = sim.index + gone.join()
+    const y = sim.L.r2, gone = ['roof', 'goose', 'rays', 'sun'].filter((id) => sim.things[id] && sim.left(id) < 0.6), key = sim.index + gone.join()
     if (this.lack !== key) { if (gone.length && this.lack && this.lack[0] === key[0]) { this.mourn = this.t + 3.2; this.over = gone.find((id) => !this.lack.includes(id)) } this.lack = key }
-    const sad = this.mourn > this.t && this.over && sim.things[this.over], o = sad && sim.things[this.over], v = sim.view
+    const sad = !this.glad && this.mourn > this.t && this.over && sim.things[this.over], o = sad && sim.things[this.over], v = sim.view
     const f = sad ? [this.over === 'roof' ? 356 : o.x * v.z + v.ox, o.y - 26] : sim.finger || (this.hintAt ? this.hintAt : [206, y + 40]), tx = clamp((f[0] - 356) / 200, -1, 1), ty = clamp((f[1] - (y - 70)) / 260, -1, 1)
     this.look[0] += (tx - this.look[0]) * 0.12; this.look[1] += (ty - this.look[1]) * 0.12
-    const near = Math.max(0, ...sim.units.filter((u) => sim.reaches(u)).map((u) => u.place)), sorry = gone.length > 0
+    const near = Math.max(0, ...sim.units.filter((u) => sim.reaches(u)).map((u) => u.place)), sorry = gone.length > 0 && !this.glad
     const fear = sim.lost ? 0 : clamp((near - 2) / 3, 0, 1) * (1 - this.glad); this.fear = (this.fear || 0) + (fear - (this.fear || 0)) * 0.06
     const lx = this.look[0] * 3.4, ly = this.look[1] * 2 - this.glad * 1.5 + this.fear * 9, cx = 356, s = (c, a, b, d, e, lift = 0.5, w = 3) => n.stitch(c, 0.5, cx + a, y + b, cx + d, y + e, lift, w)
     const dark = sim.things.light && sim.left('light') < 0.4 ? -1.6 : 0, hood = [6.5, 9, 10.6, 11.4, 11.6, 11.4, 10.8, 9.6, 8], face = [5.4, 7, 7.6, 7.4, 6.4, 4.4]
@@ -1520,7 +1561,11 @@ class Picture {
       for (const q of [-1, 1]) { for (let i = 0; i < 4; i++) { n.under(cx + q * (16 - i * 1.6) - 2.4, y - 52 - i * 4.6, cx + q * (16 - i * 1.6) + 2.4, y - 52 - i * 4.6, 5); s('mblue', q * (16 - i * 1.6) - 2.4, -52 - i * 4.6, q * (16 - i * 1.6) + 2.4, -52 - i * 4.6, 2, 4.6) } n.under(cx + q * 10.5 + lx - 2, y - 71, cx + q * 10.5 + lx + 2, y - 71, 6); s('skin', q * 10.5 + lx - 2, -71, q * 10.5 + lx + 2, -71, 1.4, 5) }
       n.lay(ROW.dark, 3, mx - 0.8, my + 0.6, mx + 0.8, my + 0.6, 4.2, 0.5)
     }
-    if (this.glad > 0.2 && !sorry) { const h = Math.sin(this.t * 11) * 3 * this.glad; for (let i = 0; i < 3; i++) s('mblue', -11 - i * 0.6, -58 - i * 4 * this.glad, -14 - i * 1.4 + h * 0.3 * i, -61 - i * 4.6 * this.glad); s('skin', -16 + h, -73 * this.glad - 60 * (1 - this.glad), -18 + h * 1.5, -78 * this.glad - 60 * (1 - this.glad), 1.5, 4) }
+    if (this.glad > 0.2) for (const q of [-1, 1]) { // both arms go up, out of the window, and wave
+      const up = this.glad, w = Math.sin(this.t * 9 + (q > 0 ? 0.7 : 0)) * 4.5 * up, on = (i) => [cx + q * (12 + i * 1.9 * up) + (w * i) / 5, y - 55 - i * 7.2 * up]
+      for (const pass of [0, 1]) for (let i = 0; i < 5; i++) { const [ax, ay] = on(i); if (pass) n.stitch('mblue', 0.5, ax - 3, ay, ax + 3, ay, 2.6, 6.4); else n.under(ax - 3.4, ay, ax + 3.4, ay, 7.6) }
+      const [hx, hy] = on(5); n.under(hx - 2.6, hy, hx + 2.6, hy, 7.4); n.stitch('skin', 0.5, hx - 2.4, hy, hx + 2.4, hy, 2.4, 6)
+    }
     if (this.flag > 0) { // a white cloth over the roof, and a small sigh
       const w = Math.floor(17 * this.flag), top = y - 196, x = 326, many = 5 + Math.min(7, w)
       for (let i = 0; i < many; i++) n.under(x, y - 138 - i * 5, x, y - 143 - i * 5, 5)
@@ -1546,7 +1591,7 @@ class Picture {
     g.setTransform(k, 0, 0, k, 0, 0)
     const p = sim.pull
     if (!sim.resew && !sim.lost) for (const l of sim.loose()) { // loose ends stir a little
-      const a = sx(l.a), b = sx(l.tip), mine = p && p.t === l.t, dim = p && !mine
+      const a = sx(l.a), b = sx(l.tip), mine = p && p.t === l.t, dim = p ? !mine : this.demo !== undefined && this.demoA > 0 && !(l.t === this.demo && l.end === this.demoEnd)
       const w = Math.sin(this.t * 1.9 + l.t * 2.1 + l.end) * (2.4 + this.wake * 7) + Math.sin(this.t * 5.3 + l.t) * (0.7 + this.wake * 3), n = [-(b[1] - a[1]) / 30, (b[0] - a[0]) / 30]
       g.globalAlpha = dim ? 0.35 : 1
       this.end(g, [a, [a[0] + (b[0] - a[0]) * 0.35 + n[0] * w * 0.5 + 3, a[1] + (b[1] - a[1]) * 0.35 + n[1] * w * 0.5], [a[0] + (b[0] - a[0]) * 0.75 - n[0] * w * 0.6 - 3, a[1] + (b[1] - a[1]) * 0.75 - n[1] * w * 0.6], [b[0] + n[0] * w, b[1] + n[1] * w]], sim.threads[l.t].colour, z)
@@ -1605,7 +1650,7 @@ class Picture {
     flame(7.4, h, 'rgba(255,170,62,.9)'); flame(5, h * 0.74, 'rgba(255,226,140,.96)'); flame(2.5, h * 0.36, 'rgba(255,250,225,.95)')
   }
   hint(g, sim) { // a finger that does it
-    const h = sim.hint
+    const h = sim.scene === 'hall' ? this.invite && { kind: 'tap', x: 74, y: 352 } : sim.hint
     this.demo = undefined; this.demoA = 0; this.hintAt = null
     if (!h) { this.hintT = 0; return }
     if (h.kind === 'tap') { const t = this.hintT % 1.5, press = smooth((t - 0.4) / 0.14) - smooth((t - 0.75) / 0.16); this.pointer(g, h.x, h.y + (1 - press) * 13, press, Math.min(1, this.hintT * 3)); return } // touch: it is sewn up again
@@ -1615,7 +1660,8 @@ class Picture {
     }
     const l = sim.loose().find((q) => q.t === h.t && q.end === h.end), v = sim.view
     if (!l) return
-    const x = l.tip[0] * v.z + v.ox, y = l.tip[1] * v.z + v.oy, T = h.kind === 'pull' ? 2.9 : 3.4, t = this.hintT % T
+    const x = l.tip[0] * v.z + v.ox, y = l.tip[1] * v.z + v.oy, T = h.kind === 'pull' ? 2.9 : 3.4, t = (this.hintT - (h.kind === 'look' ? C.LOOK : 0)) % T
+    if (t < 0) return // first the picture, then the finger
     let px = x, py = y, press = 0, a = 1
     if (h.kind === 'pull') { // take it, pull, once more, let go
       press = smooth((t - 0.35) / 0.15) - smooth((t - 2.35) / 0.15); a = smooth(t / 0.3) - smooth((t - 2.5) / 0.35)
@@ -1725,7 +1771,7 @@ class Sound {
       else if (e.type === 'through') this.play(b.free, 0.3, 0.8)
       else if (e.type === 'hold') this.play(b.cloth, 0.05, 1.4)
       else if (e.type === 'free') this.play(b.free, 0.7)
-      else if (e.type === 'advance') { this.play(b.drum, 0.34); this.play(b.drum, 0.22, 0.94, 0, 0.27); for (let i = 0; i < 9; i++) this.play(b.ticks[i % 5], 0.045, 0.62, 0, 0.06 + i * 0.07) }
+      else if (e.type === 'advance') { const w = e.wait || 0, by = w ? 0.12 : 0.07; this.play(b.drum, 0.34, 1, 0, w); this.play(b.drum, 0.22, 0.94, 0, w + 0.27); for (let i = 0; i < 9; i++) this.play(b.ticks[i % 5], 0.045, 0.62, 0, w + 0.06 + i * by) }
       else if (e.type === 'hoof') { this.play(b.drum, 0.12, 1.9); this.play(b.drum, 0.09, 1.7, 0, 0.13) }
       else if (e.type === 'lost') this.play(b.sigh, 0.55)
       else if (e.type === 'resew') { for (let i = 0; i < 26; i++) this.play(b.ticks[i % 5], 0.12, 0.8 + i * 0.016, 0, i * 0.032) }
@@ -1778,23 +1824,25 @@ let area = null
 const at = (e) => { const b = area || (area = box()); return [(e.clientX - b.left) / scale, (e.clientY - b.top) / scale] }
 const corner = ([x, y]) => x > 344 && y < 58
 let inCorner = false, quiet = 0
+const rested = () => sim.scene === 'hall' && sim.hall > HALL_DONE + 3 && !down.size && performance.now() - quiet > 1000
 function heard() { for (const e of sim.events) { pic.hear(e, sim); sound.hear(e); feel(e); if (['stop', 'ready', 'lost', 'won', 'hall', 'resew'].includes(e.type)) save() } sim.events.length = 0 }
 let buzzed = 0
 function feel(e) {
   if (!set.buzz || !navigator.vibrate) return
   const now = performance.now()
-  if (e.type === 'stitch' && now - buzzed > 34) { buzzed = now; navigator.vibrate(e.speed < 12 ? 7 : 5) } else if (e.type === 'free' || e.type === 'through') { buzzed = now + 60; navigator.vibrate(16) } else if (e.type === 'advance') navigator.vibrate([10, 190, 8])
+  if (e.type === 'stitch' && now - buzzed > 34) { buzzed = now; navigator.vibrate(e.speed < 12 ? 7 : 5) } else if (e.type === 'free' || e.type === 'through') { buzzed = now + 60; navigator.vibrate(16) } else if (e.type === 'advance') navigator.vibrate(e.wait ? [0, e.wait * 1000, 10, 190, 8] : [10, 190, 8])
 }
 el.addEventListener('pointerdown', (e) => {
   e.preventDefault()
   if (e.pointerType === 'mouse' && e.button) return
+  const free = rested()
   area = box(); down.add(e.pointerId)
   if (down.size > 1) { others = true; if (finger !== null) { finger = null; inCorner = false; sim.cancel(); heard() } return }
   if (others) return
   finger = e.pointerId
   try { el.setPointerCapture(e.pointerId) } catch { /* a finger that is gone already */ }
   const p = at(e)
-  inCorner = corner(p) || (sim.scene === 'hall' && sim.hall > HALL_DONE + 3 && performance.now() - quiet > 1000) // at the very end any fresh touch opens the page
+  inCorner = corner(p) || free // at the very end any fresh touch opens the page
   quiet = performance.now()
   if (!inCorner) { sim.down(...p); heard() }
 })
@@ -1826,15 +1874,17 @@ page.addEventListener('pointerdown', () => { fresh = performance.now() - shown >
 el.addEventListener('touchend', (e) => { if (e.cancelable) e.preventDefault() }, { passive: false })
 const row = (id) => document.getElementById(id)
 function words() {
+  row('on').parentNode.prepend(...(sim.scene === 'hall' ? [row('again'), row('on')] : [row('on'), row('again')])) // from the ending the first line leads on
+  row('on').textContent = sim.scene === 'hall' ? 'Back to the hall' : 'Go on'
   row('again').textContent = sure ? 'Begin again: tap once more' : 'Begin again'
   row('sound').textContent = 'Sound: ' + (set.sound ? 'on' : 'off')
   row('buzz').textContent = 'Vibration: ' + (set.buzz ? 'on' : 'off')
   row('other').textContent = version === 'a' ? 'Second version: you can also sew a hedge' : 'First version: you only unpick'
 }
-function pause(on) { paused = on; fresh = false; shown = performance.now(); sure = false; if (on) { sim.cancel(); heard(); save() } page.hidden = !on; words(); last = 0 }
+function pause(on) { paused = on; fresh = false; shown = quiet = performance.now(); sure = false; if (on) { sim.cancel(); heard(); save() } page.hidden = !on; words(); last = 0 }
 const tap = (id, f) => row(id).addEventListener('click', (e) => { if (!fresh && e.detail) return; sound.wake(); if (id !== 'again') sure = false; f(); words() })
 tap('on', () => pause(false))
-tap('again', () => { if (!sure) { sure = true; return } const s = new Sim({ H, version }); s.opened = true; s.enter(1); begin(s.store()); save(); pause(false) })
+tap('again', () => { if (!sure) { sure = true; return } const s = new Sim({ H, version }); s.opened = true; s.seen = sim.seen; s.enter(1); begin(s.store()); save(); pause(false) })
 tap('opening', () => { sim.openAgain(); pic.fillPile(sim); pic.key = ''; pause(false) })
 tap('sound', () => { set.sound = !set.sound; sound.set(set.sound); keep.set('set', set) })
 tap('buzz', () => { set.buzz = !set.buzz; keep.set('set', set); if (set.buzz) navigator.vibrate?.(12) })
@@ -1850,6 +1900,7 @@ function tick(now) {
   while (rest >= C.STEP) { rest -= C.STEP; sim.step(); pic.step(C.STEP, sim) }
   if (sim.events.length) heard()
   sound.idle(dt)
+  pic.invite = rested()
   pic.frame(sim, rest)
 }
 requestAnimationFrame(tick)
