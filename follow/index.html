@@ -185,7 +185,7 @@ const PARTS = [['wind', 1], ['splash', 1], ['step', 4], ['frog', 3], ['fiddle', 
 class Sound {
   constructor() { this.on = true; this.ctx = null; this.buf = {}; this.played = {}; this.nextFrog = 1.5; this.t = 0; this.quiet = 0; this.tune = null; }
 
-  // Only from a lifted finger: that is when a phone allows sound to start.
+  // From a finger that comes down or lifts: in a page the lift is when a phone allows sound to start.
   unlock() {
     if (!this.on) return;
     try {
@@ -2062,6 +2062,7 @@ const input = new Input(stage, {
   choose,
   released: (meant) => { if (meant) sound.unlock(); dirty = true; },
 });
+stage.addEventListener('pointerdown', () => { if (!paused) sound.unlock(); }); // on the home screen sound may start with the press; in a page it waits for the lift
 
 function begin(night, opening) {
   sim = newNight(night, opening, !keep.noted);
