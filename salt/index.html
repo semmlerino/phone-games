@@ -1,0 +1,1886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="icon" href="./icon.png">
+<meta name="robots" content="noindex">
+<script>navigator.serviceWorker?.register('./sw.js', { updateViaCache: 'none' })</script>
+<title>Pass the Salt</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0910">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+html,body{margin:0;height:100%;background:#0b0910;overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+body{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-family:Georgia,'Noto Serif','Times New Roman',serif}
+#stage{position:relative;touch-action:none}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#page{position:absolute;inset:0;background:rgba(13,10,16,.93);color:#f0e4cf;display:none;flex-direction:column;justify-content:center;padding:0 34px;box-sizing:border-box}
+#page.on{display:flex}
+#page h1{font-weight:400;font-size:27px;margin:0 0 26px;color:#f7ecd6}
+#page button{appearance:none;background:none;border:0;border-top:1px solid rgba(240,228,207,.16);color:inherit;font:inherit;font-size:20px;text-align:left;padding:0;height:62px;width:100%;display:flex;justify-content:space-between;align-items:center;touch-action:none}
+#page button:last-child{border-bottom:1px solid rgba(240,228,207,.16)}
+#page button span{color:#c9a86c}
+#page button:active{background:rgba(240,228,207,.08)}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas><div id="page"></div></div>
+<script>
+'use strict'
+const M = {}
+M['constants.js'] = (() => {
+
+// Every number that can be tuned. Lengths are in units of the table (it is 58 wide and 140 long), times in seconds.
+const STEP = 1 / 120
+
+const TABLE = { half: 29, len: 140 }
+const GRID = { nx: 97, ny: 193 }
+
+const SNOW = {
+  depth: 7, wave: 1.9, // how deep it lies, and how much that varies
+  nearFrom: 29, nearTo: 45, farFrom: 101, farTo: 110, // where it begins on her side and ends on his
+  cut: 0.45, edge: 1.7, // the furrow is bare out to this part of the thing's half-width, and its side stands this far outside it
+  keep: 0.8, // of what is pushed aside, how much still stands as a bank (the rest is pressed together)
+  bank: 10.5, // no bank stands higher
+  thin: 3, crumble: 0.94, // a ridge narrower than this many cells to each side falls apart when something passes
+  slope: 0.95, // how steep it may stand, per cell
+}
+
+// r: half its width; drag: how much a unit of snow in front holds it back; what is heavy goes freely up to a height of `free` and is held with `most` from `full` on; heft: how much slower it leaves the hand; mass: when two meet; ahead: how much snow it shoves before it
+const KINDS = {
+  salt: { r: 3.0, drag: 9, mass: 1, ahead: 0 },
+  pepper: { r: 3.0, drag: 9, mass: 1, ahead: 0 },
+  bread: { r: 6.2, drag: 12, mass: 2, ahead: 0.1 },
+  watch: { r: 3.8, drag: 21, mass: 2, ahead: 0.25 },
+  cup: { r: 4.6, free: 0.8, full: 4.6, most: 270, packs: 0.3, heft: 0.92, mass: 3, ahead: 0.6 },
+  box: { r: 6.6, free: 1.4, full: 3.2, most: 2000, heft: 0.82, mass: 9, ahead: 1 },
+  driver: { r: 2.0, drag: 5, mass: 0.6, ahead: 0 },
+}
+const BREAD = [{ r: 6.2, drag: 12 }, { r: 4.9, drag: 10 }, { r: 3.6, drag: 8 }, { r: 2.0, drag: 6 }]
+
+const PUSH = {
+  line: 46, // as far as her hand goes with it
+  more: 10, // from further up, this much more
+  hold: 230, // what her hand can push against before it slips off
+  cruiseMax: 206, cruiseHalf: 270, bite: 0.045, // the thumb's speed w becomes max * w / (w + half) within a few hundredths of a second
+  flick: 60, // what is held fast and flicked faster than this is pushed
+  heavy: 340, // nobody flicks something heavy faster than this
+  first: 0.45, // but the first time it still goes a hand's breadth: so much of the full weight
+  packed: 1.8, // each time something heavy is pushed again into the same heap, it holds this much more
+  guide: 0.5, // how readily something heavy turns to where less snow lies, as it would slip into a furrow beside it
+  wood: 17, // what the bare wood takes away, per second
+  rest: 3, // slower than this is standing still
+  tilt: 0.62, // the furthest from straight on (radians); more is turned back to it
+  still: 14, // a thumb slower than this has laid the thing down
+}
+
+const DAD = {
+  reach: 82, // his hand gets as far as this
+  stretch: 5, // for something large he leans over this much further
+  catchAt: 88, // here it comes down on what is sliding
+  stop: 0.075, // and stops it with this softness
+  tooHard: 125, // faster than this, he misses it
+  plate: { x: 0, y: 121, r: 9 },
+  sendFrom: 103, sendSpeed: 78,
+  stuckSnow: 2.4, // heavy and held by more snow than this is "too early"
+}
+
+const HERS = { zone: 30, reachTo: 84, fall: 2, lap: 0.55, stopAt: 21 }
+
+const FALL = { hard: 3.0, early: 1.5, time: 3.2 }
+
+const MELT = { from: 5, to: 16, grow: 1.5, rate: 2.0, hisAfter: 2.4, reach: 62 } // the second version
+
+const READ = { look: 0.5, perWord: 1 / 3, least: 1.5 }
+
+return {STEP, TABLE, GRID, SNOW, KINDS, BREAD, PUSH, DAD, HERS, FALL, MELT, READ}
+})()
+M['layout.js'] = (() => {
+const { TABLE } = M['constants.js']
+// The picture is 412 points wide. This is where a place on the table lies in it, and the other way round.
+
+
+const W = 412
+const MID = 206
+const S0 = 7.2, S1 = 4.6
+const L = { H: 839, far: 306, near: 817, A: 0, b: 0, a: 1 / S0, K: 2, tall: 0.74 }
+function layout(H, K) {
+  L.H = H; L.K = K; L.far = 306 + Math.round((H - 839) * 0.25); L.near = H - 22
+  L.A = (L.near - L.far) / (S0 - S1); L.b = (1 / S1 - 1 / S0) / TABLE.len
+}
+layout(839, 2)
+const scaleAt = (y) => 1 / (L.a + L.b * y)
+const Yat = (y) => L.near - L.A * (S0 - scaleAt(y))
+const Xat = (x, y) => MID + x * scaleAt(y)
+function tableAt(X, Y) { const s = Math.max(2.2, S0 - (L.near - Y) / L.A), y = (1 / s - L.a) / L.b; return [(X - MID) / s, y] }
+
+return {W, MID, L, layout, scaleAt, Yat, Xat, tableAt}
+})()
+M['snow.js'] = (() => {
+const { GRID, SNOW, TABLE } = M['constants.js']
+// The silence: a field of heights over the table. No drawing here.
+
+
+const CX = (2 * TABLE.half + 2) / (GRID.nx - 1)
+const CY = TABLE.len / (GRID.ny - 1)
+const X0 = -TABLE.half - 1
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t) }
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v)
+const lerp = (a, b, t) => a + (b - a) * t
+
+const hash = (i, j, s) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(s, 2147483647 - 58); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296 }
+function noise(x, y, s = 1) {
+  const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy)
+  return lerp(lerp(hash(i, j, s), hash(i + 1, j, s), u), lerp(hash(i, j + 1, s), hash(i + 1, j + 1, s), u), v)
+}
+
+const nodeX = (i) => X0 + i * CX
+const nodeY = (j) => j * CY
+
+// where the edge of a furrow crumbles a little further in or out
+const CRUMB = new Float32Array(GRID.nx * GRID.ny); for (let j = 0; j < GRID.ny; j++) for (let i = 0; i < GRID.nx; i++) CRUMB[j * GRID.nx + i] = (noise(i * 0.3, j * 0.24, 21) - 0.5) * 1.3 + (noise(i * 0.8, j * 0.8, 22) - 0.5) * 0.3
+
+// how deep it lies when nobody has said anything
+function fresh() {
+  const h = new Float32Array(GRID.nx * GRID.ny)
+  for (let j = 0; j < GRID.ny; j++) for (let i = 0; i < GRID.nx; i++) h[j * GRID.nx + i] = depthAt(nodeX(i), nodeY(j))
+  return h
+}
+function depthAt(x, y) {
+  const w = (noise(x * 0.09 + 7, y * 0.07, 3) - 0.5) * 2, n2 = noise(x * 0.22, y * 0.2, 5) - 0.5
+  const near = smooth(SNOW.nearFrom, SNOW.nearTo, y + w * 3.5 + n2 * 4), far = 1 - smooth(SNOW.farFrom, SNOW.farTo, y + w * 3 + n2 * 4 - Math.abs(x) * 0.12)
+  const side = Math.sqrt(1 - smooth(TABLE.half - 6, TABLE.half + 0.4, Math.abs(x) + n2 * 2))
+  return Math.max(0, SNOW.depth + w * SNOW.wave + n2 * 0.8) * near * far * side
+}
+
+function heightAt(h, x, y) {
+  const fx = clamp((x - X0) / CX, 0, GRID.nx - 1.001), fy = clamp(y / CY, 0, GRID.ny - 1.001), i = fx | 0, j = fy | 0, u = fx - i, v = fy - j, k = j * GRID.nx + i
+  return (h[k] * (1 - u) + h[k + 1] * u) * (1 - v) + (h[k + GRID.nx] * (1 - u) + h[k + GRID.nx + 1] * u) * v
+}
+
+// how much snow a thing of half-width r has before it when it goes in the direction (dx, dy)
+function before(h, x, y, r, dx, dy) {
+  let s = 0
+  for (let a = -2; a <= 2; a++) { const c = Math.cos(a * 0.58), q = Math.sin(a * 0.58), ux = dx * c - dy * q, uy = dy * c + dx * q, p = heightAt(h, x + ux * (r * 0.9), y + uy * (r * 0.9)), o = heightAt(h, x + ux * (r + 1.8), y + uy * (r + 1.8)); s += p * p + o * o }
+  return Math.sqrt(s / 10) // a high place counts for more than a low one: one corner is enough to hold it
+}
+
+function cells(x0, y0, x1, y1) {
+  return [clamp(Math.ceil((x0 - X0) / CX), 0, GRID.nx - 1), clamp(Math.ceil(y0 / CY), 0, GRID.ny - 1), clamp(Math.floor((x1 - X0) / CX), 0, GRID.nx - 1), clamp(Math.floor(y1 / CY), 0, GRID.ny - 1)]
+}
+
+// a thing at (x, y) of half-width r, going in the direction (dx, dy), presses out what stands where it is and throws up banks
+function plough(h, x, y, r, dx, dy, ahead) {
+  const w = 3.4, reach = r + w + 1, [i0, j0, i1, j1] = cells(x - reach, y - reach, x + reach, y + reach)
+  let out = 0, sum = 0
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const px = nodeX(i) - x, py = nodeY(j) - y, k = j * GRID.nx + i, d = Math.sqrt(px * px + py * py) + CRUMB[k]
+    if (d < r + 0.9) { const floor = SNOW.depth * smooth(r * SNOW.cut, r + SNOW.edge, d); if (h[k] > floor) { out += h[k] - floor; h[k] = floor } }
+    else if (d < r + w) sum += bankWeight(px, py, d, r, w, dx, dy, ahead)
+  }
+  if (out > 0.0001 && sum > 0.0001) {
+    const f = (out * SNOW.keep) / sum
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const px = nodeX(i) - x, py = nodeY(j) - y, k = j * GRID.nx + i, d = Math.sqrt(px * px + py * py) + CRUMB[k]
+      if (d >= r + 0.9 && d < r + w) h[k] = Math.min(Math.max(h[k], SNOW.bank), h[k] + f * (1 + CRUMB[k] * 0.3) * bankWeight(px, py, d, r, w, dx, dy, ahead))
+    }
+  }
+  slump(h, i0, j0, i1, j1); crumble(h, i0, j0, i1, j1)
+  return out
+}
+function bankWeight(px, py, d, r, w, dx, dy, ahead) {
+  const front = (px * dx + py * dy) / d, side = Math.abs(px * dy - py * dx) / d, ring = 1 - Math.abs((d - r - w * 0.45) / (w * 0.55))
+  return ring <= 0 ? 0 : ring * (side * side * side * (front < -0.35 ? 0.15 : 1) + (front > 0 ? ahead * 2.4 * front * front : 0))
+}
+
+// what stands too steep slides a little
+function slump(h, i0, j0, i1, j1) {
+  const n = GRID.nx, top = SNOW.slope
+  for (let j = Math.max(1, j0); j <= Math.min(GRID.ny - 2, j1); j++) for (let i = Math.max(1, i0); i <= Math.min(n - 2, i1); i++) {
+    const k = j * n + i, a = h[k]; if (a < 0.02) continue
+    for (const q of [k + 1, k - 1, k + n, k - n]) { const d = h[k] - h[q] - top; if (d > 0) { const m = d * 0.16; h[k] -= m; h[q] += m * 0.5 } }
+  }
+}
+
+// what is left standing thin between two furrows does not stand for long
+function crumble(h, i0, j0, i1, j1) {
+  const n = GRID.nx, g = SNOW.thin; for (let j = j0; j <= j1; j++) for (let i = Math.max(g, i0); i <= Math.min(n - 1 - g, i1); i++) { const k = j * n + i, a = h[k]; if (a > 0.05 && h[k - g] < a * 0.5 && h[k + g] < a * 0.5) h[k] = a * SNOW.crumble }
+}
+
+// how open the table is: 0 at the beginning, 1 when the widest thing gets across; and the lane in which it would
+function openness(h) {
+  let best = 0, lane = 0, all = 0, n = 0; const from = Math.round(36 / CY), to = Math.round(86 / CY)
+  for (let x = -16; x <= 16; x += 4) {
+    let clear = 0, m = 0
+    for (let j = from; j <= to; j += 3) for (let u = -5; u <= 5; u += 2.5) { const s = heightAt(h, x + u, nodeY(j)); clear += 1 - smooth(0.4, 3.4, s); m++ }
+    clear /= m; all += clear; n++; if (clear > best) { best = clear; lane = x }
+  }
+  return { way: best, lane, all: all / n }
+}
+
+function pack(h) { let s = ''; for (let k = 0; k < h.length; k++) s += String.fromCharCode(clamp(Math.round(h[k] * 20), 0, 255)); return btoa(s) }
+function unpack(text) { const s = atob(text), h = new Float32Array(GRID.nx * GRID.ny); if (s.length !== h.length) throw new Error('another table'); for (let k = 0; k < h.length; k++) h[k] = s.charCodeAt(k) / 20; return h }
+
+return {CX, CY, X0, smooth, clamp, lerp, noise, nodeX, nodeY, fresh, depthAt, heightAt, before, cells, plough, slump, openness, pack, unpack}
+})()
+M['sim.js'] = (() => {
+const { BREAD, DAD, FALL, HERS, KINDS, MELT, PUSH, READ, SNOW, STEP, TABLE } = M['constants.js']
+const { before, cells, clamp, depthAt, fresh, heightAt, lerp, noise, nodeX, nodeY, openness, pack, plough, slump, smooth, unpack } = M['snow.js']
+const { GRID } = M['constants.js']
+// The rules of the evening: no drawing, no sound, no clock of its own. Steps at a fixed rate and says what happened in `events`.
+
+
+
+
+// where each thing lies on her side
+const SLOT = { salt: [4.5, 8], pepper: [-3, 8], bread: [-16, 21], watch: [15, 9], cup: [14, 23], box: [0, 22.5], driver: [-13, 9] }
+// and on his
+const HIS = { salt: [13.5, 113], pepper: [-13.5, 113], bread: [-20, 112], watch: [18, 109], cup: [23.5, 88], box: [0, 104], driver: [10, 107] }
+
+// What he does with it: how long, when he speaks, and what he says the first time, the second and so on (the last one stays).
+const ACTS = {
+  salt: { time: 2.7, say: 1.7, lines: ['Much better.', "It's a small bowl.", "It's mostly salt now.", 'Go on, then.', ''] },
+  pepper: { time: 2.5, say: 1.6, lines: ['Pepper as well?', "I'll sneeze.", 'My eyes are watering.', ''] },
+  bread: { time: 2.6, say: 1.5, lines: ['Still warm.', 'Halves again?', "It's getting small.", "That's a crumb."] },
+  watch: { time: 3.4, say: 1.4, lines: ['Four minutes slow.', 'Still right.', 'Still right, Lyra.', ''] },
+  cup: { time: 5.6, say: 3.9, lines: ['She took sugar.'] },
+  driver: { time: 2.2, say: 1.0, lines: ['I looked everywhere.', 'Hold on to it.', ''] },
+}
+const LAST = 'Your mother used to hum the rest, so I never mended it.'
+const readTime = (text) => Math.max(READ.least, READ.look + text.split(/\s+/).filter(Boolean).length * READ.perWord)
+
+// the end, step by step, each with its length; `hand` waits for her
+const END = { take: 2.1, open: 1.5, play: 8.3, stopped: 1.9, hand: Infinity, mend: 4.6, rest: 13.4, look: 1.1, say: 3.4, over: Infinity }
+const NEXT = { take: 'open', open: 'play', play: 'stopped', stopped: 'hand', mend: 'rest', rest: 'look', look: 'say', say: 'over' }
+
+const SAVE = 4
+const thing = (id, where, x, y) => ({ id, where, x, y, vx: 0, vy: 0, cruise: 0, from: 'her', t: 0, path: null, went: 0, moved: 0, size: 0, packed: 0, tries: 0 })
+
+class Sim {
+  constructor(version = 'a', seed = 7) { // begins with start()
+    this.version = version; this.seed = seed; this.t = 0; this.events = []
+    this.h = fresh(); this.dirty = []; this.all = true
+    this.things = {}
+    for (const id of Object.keys(KINDS)) this.things[id] = thing(id, 'none', ...SLOT[id])
+     Object.assign(this.things.pepper, { where: 'his', x: HIS.pepper[0], y: HIS.pepper[1] })
+    this.dad = { queue: [], act: null, count: {}, line: '', lineAt: -99, lineTime: 0, flinch: 0, flinches: 0, look: 'her' }
+    this.falls = []; this.held = null; this.hand = null; this.his = null
+    this.learnt = { push: 0, stop: 0 }; this.pushes = 0; this.end = null; this.open = { way: 0, all: 0, lane: 0 }; this.checkAt = 0; this.bringAt = 0
+    this.wait = null // the thing of his that waits for her thumb, the first two times
+  }
+
+  rnd() { this.seed = (this.seed + 0x6d2b79f5) >>> 0; let t = this.seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  emit(type, more) { this.events.push({ type, ...more }) }
+  kind(th) { return th.id === 'bread' ? { ...KINDS.bread, ...BREAD[Math.min(3, th.size)] } : KINDS[th.id] }
+  // how hard this much snow holds it; what is heavy packs it together in front, and pushing again only packs it harder
+  load(k, s, packed = 0, tries = 1) {
+    if (!k.most) return k.drag * s
+    // the first time it is held by less than later on, and each try makes the snow before it a little looser
+    const ease = tries < 1 ? 0.55 : 1 + 0.16 * Math.min(4, tries - 1), q = smooth(k.free * ease, k.full * (tries < 1 ? 0.75 : ease), s)
+    return (k.most * q + Math.max(0, s - SNOW.depth) * 60) * (1 + q * (packed ? packed * PUSH.packed * (k.packs ?? 1) : PUSH.first - 1))
+  }
+  touchSnow(x0, y0, x1, y1) { this.dirty.push([x0, y0, x1, y1]) }
+
+  // ---- what her thumb does ------------------------------------------------------------------------------------------
+
+  // can she take it now?
+  canTake(th) {
+    if (this.held || th.where === 'none') return false
+    if (this.end) return th.id === 'driver' && ['take', 'open', 'play', 'stopped', 'hand'].includes(this.end.step) && (th.where === 'slot' || th.where === 'rest' || th.where === 'home') // he may well think of it sooner
+    return th.where === 'slot' || (th.where === 'rest' && th.y < HERS.reachTo) || (th.where === 'slide' && th.from === 'his' && th.y < HERS.reachTo) || (th.where === 'home')
+  }
+  take(id) {
+    const th = this.things[id]; if (!this.canTake(th)) return false
+    if (th.where === 'slide') { this.emit('stopped', { id, x: th.x, y: th.y, speed: Math.hypot(th.vx, th.vy) }); if (this.wait === id || this.learnt.stop < 9) this.learnt.stop++; this.wait = null } else this.emit('taken', { id })
+    th.where = 'hand'; th.vx = th.vy = 0; th.path = null; th.t = 0
+    this.held = { id, x: th.x, y: th.y, vx: 0, vy: 0, fromY: th.y }
+    return true
+  }
+  // where her hand wants it now, and how fast the thumb goes there
+  hold(x, y, vx, vy) { const q = this.held; if (q) { q.x = clamp(x, -26, 26); q.y = clamp(y, 1, 120); q.vx = vx; q.vy = vy } }
+  // the thumb has left the glass
+  release(vx, vy) {
+    const q = this.held; if (!q) return; const th = this.things[q.id]; this.held = null
+    const w = Math.hypot(vx, vy)
+    if (w < PUSH.still || vy <= 0) return this.putDown(th)
+    this.go(th, vx, vy)
+  }
+  // the touch was taken away: nothing is decided
+  drop() { const q = this.held; if (q) { this.held = null; this.putDown(this.things[q.id]) } this.hand = null }
+  putDown(th) {
+    th.vx = th.vy = 0; th.t = 0
+    if (th.y < HERS.zone + 4) th.where = 'home'; else { th.where = 'rest'; this.emit('laid', { id: th.id }) }
+  }
+  go(th, vx, vy) {
+    const w = Math.hypot(vx, vy); let a = Math.atan2(vx, Math.max(0.0001, vy)); a = clamp(a, -PUSH.tilt, PUSH.tilt)
+    const k = this.kind(th), v = clamp(w, 20, k.most ? PUSH.heavy : 900); th.vx = Math.sin(a) * v; th.vy = Math.cos(a) * v; th.cruise = ((k.heft ?? 1) * PUSH.cruiseMax * v) / (v + PUSH.cruiseHalf)
+    th.where = 'slide'; th.from = 'her'; th.t = 0; th.path = null; th.moved = 0; this.pushes++; this.learnt.push++
+    this.emit('pushed', { id: th.id, speed: w })
+  }
+  // the second version: a hand laid on the table
+  lay(x, y) { if (this.version === 'b' && !this.end) { this.hand = { x: clamp(x, -24, 24), y: clamp(y, 8, MELT.reach), t: 0 }; this.emit('laidhand') } }
+  moveHand(x, y) { const q = this.hand; if (q) { x = clamp(x, -24, 24); y = clamp(y, 8, MELT.reach); if (Math.hypot(x - q.x, y - q.y) > 3) q.t = Math.min(q.t, 1); q.x = x; q.y = y } }
+  lift() { this.hand = null }
+
+  // the most snow a thing of this width meets in the lane x
+  inTheWay(x, from = 40, r = KINDS.box.r) { let most = 0; for (let y = Math.max(40, from); y < 84; y += 4) most = Math.max(most, before(this.h, x, y, r, 0, 1)); return most }
+
+  // ---- time ---------------------------------------------------------------------------------------------------------
+
+  step() {
+    const dt = STEP; this.t += dt
+    if (this.held) this.stepHeld(dt)
+    for (const th of Object.values(this.things)) this.stepThing(th, dt)
+    this.stepDad(dt)
+    if (this.end) this.stepEnd(dt)
+    for (const f of this.falls) this.stepFall(f, dt)
+    this.falls = this.falls.filter((f) => f.t < f.time)
+    if (this.version === 'b') this.stepHands(dt)
+    if (this.t >= this.checkAt) { this.checkAt = this.t + 0.25; this.open = openness(this.h); this.bring() }
+  }
+
+  // the evening begins: her hand puts the salt on the table
+  start() { const q = this.things.salt; if (!this.pushes && q.where === 'none') { Object.assign(q, { where: 'brought', x: SLOT.salt[0], y: -9, t: 0 }); this.emit('brought', { id: 'salt' }) } }
+
+  // new things come up on her side one at a time, each when the one before has been used
+  bring() {
+    if (this.end || this.held) return
+    if (Object.values(this.things).some((q) => ['home', 'lap', 'brought'].includes(q.where) || (q.where === 'slide' && q.from === 'his' && q.y < 70))) { this.bringAt = Math.max(this.bringAt, this.t + 0.4); return } if (this.t < this.bringAt) return
+    const c = this.dad.count, T = this.things, put = (id, wait) => { if (T[id].where !== 'none') return false; Object.assign(T[id], { where: 'brought', x: SLOT[id][0], y: -9, t: 0 }); this.emit('brought', { id }); this.bringAt = this.t + wait; return true }
+    if (this.learnt.stop < 1) return
+    if (put('box', 1.3)) return // what she really has with her this evening lies there from now on, in plain sight
+    if (put('bread', 1)) return
+    if (!c.bread || this.learnt.stop < 2) return
+    if (put('watch', 1)) return
+    if (!c.watch) return
+    // the rest one after the other, in a quiet moment; whoever leaves none gets it all the same
+    this.due ??= this.t; if (this.busy() && this.t - this.due < 7) return
+    if (put('cup', 3)) { this.due = null; return }
+    if (!c.cup && T.cup.where === 'slot' && this.t - this.due < 12) return
+    put('driver', 1)
+  }
+  busy() { return !!this.dad.act || this.dad.queue.length > 0 || Object.values(this.things).some((q) => q.where === 'slide' || q.where === 'home' || q.where === 'lap' || q.where === 'brought') }
+
+  ploughTo(th, nx, ny, r, ahead) {
+    const d = Math.hypot(nx - th.x, ny - th.y); if (d < 1e-6) return
+    const dx = (nx - th.x) / d, dy = (ny - th.y) / d, n = Math.max(1, Math.ceil(d / 0.8)), ox = th.x, oy = th.y
+    for (let i = 1; i <= n; i++) plough(this.h, lerp(ox, nx, i / n), lerp(oy, ny, i / n), r, dx, dy, ahead)
+    const m = r + 4.4; this.touchSnow(Math.min(ox, nx) - m, Math.min(oy, ny) - m, Math.max(ox, nx) + m, Math.max(oy, ny) + m)
+    th.x = nx; th.y = ny; th.moved += d
+  }
+
+  stepHeld(dt) {
+    const q = this.held, th = this.things[q.id], k = this.kind(th); th.t += dt
+    let dx = q.x - th.x, dy = q.y - th.y; const d = Math.hypot(dx, dy); if (d < 0.02) return
+    dx /= d; dy /= d
+    if (Math.max(th.y, q.y) < HERS.zone - 3) { th.x = q.x; th.y = q.y; return } // over her own side it is carried
+    const line = Math.max(PUSH.line, q.fromY + PUSH.more)
+    let left = d
+    while (left > 0) {
+      const s = Math.min(0.8, left); left -= s
+      const nx = th.x + dx * s, ny = th.y + dy * s
+      const pull = ny > HERS.zone - 3 ? this.load(k, before(this.h, th.x, th.y, k.r, dx, dy), th.packed, th.tries) : 0
+      if (pull > PUSH.hold && dy > -0.3) { // it will not go along: a flick leaves it to itself, anything slower only leans on it
+        if (q.vy > PUSH.flick) { this.held = null; this.go(th, q.vx, q.vy); this.emit('slipped', { id: th.id }) } else if (!(this.t < th.strain)) { th.strain = this.t + 0.4; this.emit('strain', { id: th.id }) }
+        return
+      }
+      if (ny > HERS.zone - 3) this.ploughTo(th, nx, ny, k.r, k.ahead); else { th.x = nx; th.y = ny }
+      if (th.y >= line) { this.held = null; if (q.vy > PUSH.still) this.go(th, q.vx, q.vy); else this.putDown(th); return }
+    }
+  }
+
+  stepThing(th, dt) {
+    if (th.where === 'none' || th.where === 'hand' || th.where === 'slot') return
+    th.t += dt
+    if (th.where === 'home' || th.where === 'brought') { // her hand puts it in its place
+      const [sx, sy] = SLOT[th.id], k = 1 - Math.exp(-dt * (th.where === 'home' ? 13 : 5)); th.x += (sx - th.x) * k; th.y += (sy - th.y) * k
+      if (Math.hypot(sx - th.x, sy - th.y) < 0.15) { th.x = sx; th.y = sy; const first = th.where === 'brought'; th.where = 'slot'; this.emit('put', { id: th.id, first }) }
+      return
+    }
+    if (th.where === 'lap') { if (th.t > HERS.lap) { th.where = 'brought'; th.x = SLOT[th.id][0]; th.y = -9; th.t = 0 } return }
+    if (th.where !== 'slide') return
+    if (th.path) return this.stepHis(th, dt)
+    const k = this.kind(th); let v = Math.hypot(th.vx, th.vy); if (v < 0.001) return this.stopThing(th, k)
+    const dx = th.vx / v, dy = th.vy / v, s = this.end ? 0 : before(this.h, th.x, th.y, k.r, dx, dy)
+    if (v > th.cruise) v = Math.max(th.cruise, v - (v - th.cruise) * (1 - Math.exp(-dt / (k.heft ? PUSH.bite * 0.5 : PUSH.bite))))
+    if (th.y > DAD.catchAt && !th.missed) {
+      if (v > DAD.tooHard && !this.end && this.pushes > 2) { th.missed = true; this.emit('missed', { id: th.id }) }
+      else v -= (v / DAD.stop + 40) * dt
+    }
+    const load = this.load(k, s, th.packed, th.tries); v -= (PUSH.wood + load + (th.missed ? 260 : 0)) * dt
+    if (this.end && th.y < DAD.catchAt) v = Math.max(v, 40) // through open wood
+    if (v < PUSH.rest) { th.vx = th.vy = 0; return this.stopThing(th, k) }
+    th.cruise = Math.min(th.cruise, v); th.vx = dx * v; th.vy = dy * v; th.load = load
+    if (k.most && !this.end && th.from === 'her') { const l = before(this.h, th.x, th.y, k.r, dx * 0.88 - dy * 0.47, dy * 0.88 + dx * 0.47), r = before(this.h, th.x, th.y, k.r, dx * 0.88 + dy * 0.47, dy * 0.88 - dx * 0.47), a = clamp((l - r) * PUSH.guide, -1.6, 1.6) * dt * v * 0.025, c = Math.cos(a), q = Math.sin(a), vx = th.vx; th.vx = vx * c + th.vy * q; th.vy = th.vy * c - vx * q }
+    let nx = th.x + th.vx * dt, ny = th.y + th.vy * dt; const wall = TABLE.half - k.r - 0.4
+    if (Math.abs(nx) > wall) { nx = clamp(nx, -wall, wall); th.vx *= 0.2 }
+    // what lies in the way
+    for (const o of Object.values(this.things)) if (o !== th && o.where === 'rest') {
+      const q = this.kind(o), ox = o.x - nx, oy = o.y - ny, d = Math.hypot(ox, oy), near = k.r + q.r - 0.4
+      if (d < near && ox * th.vx + oy * th.vy > 0) {
+        const ux = ox / (d || 1), uy = oy / (d || 1), hit = th.vx * ux + th.vy * uy, give = (1.25 * hit * k.mass) / (k.mass + q.mass)
+        o.vx = ux * give; o.vy = uy * give; o.cruise = give; o.where = 'slide'; o.from = 'her'; o.path = null; o.t = 0; o.bumped = true; o.missed = false
+        const lose = (1.25 * hit * q.mass) / (k.mass + q.mass); th.vx -= ux * lose; th.vy -= uy * lose
+        // a light thing glances off and goes on beside it
+        const side = ux * th.vy - uy * th.vx > 0 ? 1 : -1; if (k.mass < q.mass) { th.vx += -uy * side * hit * -0.35; th.vy += ux * side * hit * -0.35 }
+        nx = th.x; ny = th.y; this.emit('bump', { id: th.id, other: o.id, speed: hit })
+      }
+    }
+    this.ploughTo(th, nx, ny, k.r, k.ahead)
+    if (th.missed && th.y > DAD.plate.y - DAD.plate.r - k.r + Math.min(4, Math.abs(th.x) * 0.3)) { const hard = Math.hypot(th.vx, th.vy); th.vx = th.vy = 0; this.emit('clink', { id: th.id, speed: hard }); this.tooMuch(th, FALL.hard); this.arrive(th, true) }
+  }
+
+  stopThing(th, k) {
+    const was = th.bumped; th.bumped = false; th.missed = false
+    if (th.y >= DAD.reach - (k.most ? DAD.stretch : 0) || (this.end && th.id === 'driver')) return this.arrive(th, false)
+    th.where = th.y < (k.most ? 25 : HERS.zone) ? 'home' : 'rest'; th.t = 0
+    if (th.where === 'home') return
+    const s = before(this.h, th.x, th.y, k.r, 0, 1); th.packed = s > 1.2 ? Math.min(4, th.packed + 1) : 0; if (!was) th.tries++; this.emit('stuck', { id: th.id, snow: s, heavy: !!k.most })
+    if (!was && k.most && s > 1.4) { this.tooMuch(th, s > DAD.stuckSnow ? FALL.early : 0); if (th.packed >= 2) this.dad.offer = true }
+  }
+
+  // it was too much: he looks down, and it snows for a moment
+  tooMuch(th, amount) {
+    const d = this.dad; d.flinch = 1; d.flinches++; this.emit('flinch', { id: th.id, amount })
+    if (amount && !this.falls.length) this.falls.push({ t: 0, time: FALL.time, amount, seed: 1 + Math.floor(this.rnd() * 1e6), row: 0 })
+  }
+  stepFall(f, dt) {
+    // band after band, so that no single step has much to do
+    const n = 12, was = f.row; f.t += dt; f.row = (f.row + n) % GRID.ny
+    if (f.t < 0.5) return // the first flakes are still on their way
+    const each = (f.amount * dt * GRID.ny) / n / (f.time - 0.5)
+    for (let q = 0; q < n; q++) { const j = (was + q) % GRID.ny; for (let i = 0; i < GRID.nx; i++) {
+      const x = nodeX(i), y = nodeY(j), k = j * GRID.nx + i, top = depthAt(x, y); if (this.h[k] >= top) continue
+      this.h[k] = Math.min(top, this.h[k] + each * this.fallOn(f, x, y))
+    } }
+    const y0 = nodeY(was); this.touchSnow(-TABLE.half - 1, y0 - 1, TABLE.half + 1, y0 + nodeY(n) + 1)
+  }
+  // not on every furrow: some stretches stay open
+  fallOn(f, x, y) { return 1.7 * smooth(0.4, 0.62, noise(x * 0.075 + 3, y * 0.05, f.seed)) }
+
+  // ---- her father ---------------------------------------------------------------------------------------------------
+
+  arrive(th, hard) {
+    if (th.where === 'his' || th.where === 'held') return
+    th.where = 'his'; th.vx = th.vy = 0; th.missed = false; this.emit('arrived', { id: th.id, hard, x: th.x, y: th.y })
+    if (this.end) { if (this.end.step === 'hand') { this.end.step = 'mend'; this.end.t = 0; this.emit('end', { step: 'mend' }) } return }
+    if (th.id === 'box') return this.begin()
+    this.dad.queue.push({ id: th.id, hard })
+  }
+  stepDad(dt) {
+    const d = this.dad; d.flinch = Math.max(0, d.flinch - dt / 3.4)
+    if (this.end) return
+    if (d.offer && !d.act && !d.queue.length && d.flinch < 0.35) { d.offer = false; const q = [this.things.salt, this.things.pepper].find((o) => o.where === 'his'); if (q) return this.send(q) } // it is stuck: he tries it from his side
+    if (!d.act && d.queue.length && this.t > d.lineAt + d.lineTime && d.flinch < 0.15) {
+      const { id, hard } = d.queue.shift(), n = d.count[id] || 0; d.count[id] = n + 1
+      d.act = { id, n, hard, t: 0, said: false }; this.things[id].where = 'held'; this.emit('act', { id, n })
+    }
+    const a = d.act; if (!a) return
+    a.t += dt; const plan = ACTS[a.id]
+    if (!a.said && a.t >= plan.say) { a.said = true; const text = plan.lines[Math.min(a.n, plan.lines.length - 1)]; if (text) this.speak(text) }
+    if (a.t >= plan.time) { d.act = null; this.answer(a.id) }
+  }
+  speak(text) { const d = this.dad; d.line = text; d.lineAt = this.t; d.lineTime = readTime(text); this.emit('say', { text }) }
+
+  // he sends something back
+  answer(id) {
+    const T = this.things, th = T[id]
+    if (id === 'cup') return this.toHerPlace(th)
+    if (id === 'bread' && th.size >= 3) { th.where = 'eaten'; return this.emit('eaten', {}) }
+    let back = th
+    if (id === 'salt') { back = T.pepper; this.rest(th) } else if (id === 'pepper') { back = T.salt; this.rest(th) } else if (id === 'bread') { th.size++; this.emit('broke', { size: th.size }) }
+    if (back.where !== 'his' && back !== th) back = th // it is not with him: then the same thing comes back
+    this.send(back)
+  }
+  rest(th) { th.where = 'his'; [th.x, th.y] = HIS[th.id] }
+  // the third cup goes to the empty chair, and makes its own way there
+  toHerPlace(th) {
+    th.where = 'slide'; th.from = 'his'; th.t = 0; th.moved = 0; th.x = 4; th.y = DAD.sendFrom
+    th.path = { p: [[4, DAD.sendFrom], [6, 88], [12, 74], [HIS.cup[0] - 4, 70], [HIS.cup[0], 74]], s: 0, v: 46, stay: true }; this.emit('sent', { id: th.id, x: th.x, y: th.y })
+  }
+  send(th) {
+    const [hx] = HIS[th.id], x0 = clamp(hx * 0.6, -14, 14), k = this.kind(th)
+    const stuck = Object.values(this.things).filter((o) => o.where === 'rest' && this.kind(o).mass > 2).sort((p, q) => q.y - p.y)[0]
+    let p
+    if (stuck) { // he clears the way to what is stuck, on the side where most lies, touches it, and goes on beside it
+      const q = this.kind(stuck), near = q.r + k.r - 0.6; let off = 0, most = -1
+      for (const u of [0, -1, 1]) { let sum = 0; for (let y = stuck.y + 5; y < DAD.catchAt + 8; y += 3) for (const w of [-2, 0, 2]) sum += heightAt(this.h, stuck.x + u * (q.r - 1.2) + w, y); if (sum > most * 1.05 + 1) { most = sum; off = u * (q.r - 1.2) } }
+      const side = off ? Math.sign(off) : stuck.x > 0 ? -1 : 1, up = Math.sqrt(Math.max(1, near * near - off * off)), end = Math.min(DAD.sendFrom - 3, stuck.y + up), wide = clamp(stuck.x + side * (near + 0.8), -24, 24)
+      p = [[x0, DAD.sendFrom], [stuck.x + off, lerp(DAD.sendFrom, end, 0.5)], [stuck.x + off, end], [wide, stuck.y - 1], [lerp(wide, SLOT[th.id][0], 0.5), 26], [clamp(SLOT[th.id][0], -12, 12), 2]]
+    } else { const lane = this.pickLane(k); p = [[x0, DAD.sendFrom], [lerp(x0, lane, 0.75), 90], [lane, 74], [lane, 46], [clamp(lane, -14, 14), 26], [clamp(lane, -12, 12), 2]] }
+    Object.assign(th, { where: 'slide', from: 'his', x: p[0][0], y: p[0][1], t: 0, moved: 0, missed: false, bumped: false })
+    th.path = { p, s: 0, v: DAD.sendSpeed, bump: stuck ? stuck.id : null }; this.emit('sent', { id: th.id, x: th.x, y: th.y })
+  }
+  // he is open beside the way that is there already: his furrow makes hers wider
+  pickLane(k) {
+    let best = 0, top = -1e9
+    for (let x = -15; x <= 15; x += 1.5) {
+      let snow = 0, beside = 0; for (let y = 36; y <= 96; y += 4) { snow += Math.min(7, heightAt(this.h, x, y)); for (const u of [-1, 1]) beside += Math.max(0, 4 - heightAt(this.h, x + u * (k.r + 3), y)) }
+      const score = beside * 0.8 + snow * 0.6 - Math.abs(x) * 1.2; if (score > top) { top = score; best = x }
+    }
+    return best
+  }
+  stepHis(th, dt) {
+    const w = th.path, k = this.kind(th), n = w.p.length - 1
+    if (this.wait === th.id) return // the world waits for her thumb
+    const nearHer = th.y < 40 && !w.stay; const want = w.stay ? w.v * clamp((n - w.s) * 1.4, 0.12, 1) : nearHer ? lerp(24, w.v, clamp((th.y - 18) / 22, 0, 1)) : w.v
+    w.now = (w.now ?? 20) + (want - (w.now ?? 20)) * Math.min(1, dt * 9)
+    let left = w.now * dt
+    const at = along(w.p, w.s), next = along(w.p, Math.min(n, w.s + 0.01)), len = Math.hypot(next[0] - at[0], next[1] - at[1]) / 0.01 || 1
+    w.s = Math.min(n, w.s + left / len); const to = along(w.p, w.s)
+    th.vx = (to[0] - th.x) / dt; th.vy = (to[1] - th.y) / dt
+    if (to[1] > HERS.zone - 4) this.ploughTo(th, to[0], to[1], k.r, 0); else { th.x = to[0]; th.y = to[1] }
+    if (w.bump && w.s >= 2) { const o = this.things[w.bump]; w.bump = null; if (o.where === 'rest') { o.packed = 0; this.emit('bump', { id: th.id, other: o.id, speed: 40 }); o.where = 'slide'; o.from = 'his'; o.vx = 0; o.vy = -17; o.cruise = 17; o.bumped = true; o.t = 0; o.path = null } }
+    if (w.stay) { if (w.s >= n) { th.where = 'place'; th.vx = th.vy = 0; th.path = null; this.emit('placed', { id: th.id }) } return }
+    if (this.learnt.stop < 2 && th.y <= HERS.stopAt) { this.wait = th.id; th.vx = th.vy = 0; this.emit('waits', { id: th.id }); return }
+    if (th.y <= HERS.fall) { th.where = 'lap'; th.t = 0; th.vx = th.vy = 0; th.path = null; this.emit('lap', { id: th.id }) }
+  }
+
+  // ---- the second version -------------------------------------------------------------------------------------------
+
+  stepHands(dt) {
+    const q = this.hand
+    if (q && !this.end) {
+      q.t += dt; this.melt(q.x, q.y, q.t, dt)
+      const calm = !this.dad.act && !this.dad.queue.length && this.dad.flinch < 0.1 && !this.falls.length
+      if (!this.his && q.t > MELT.hisAfter && q.y > 26 && calm) { this.his = { x: clamp(q.x + 1, -16, 16), y: clamp(q.y + 31, 68, 86), t: 0, away: 0 }; this.emit('hishand') }
+    }
+    const h = this.his
+    if (h) { if (q && !this.end) { h.t += dt; h.away = 0; if (h.t > 0.5) this.melt(h.x, h.y, h.t - 0.5, dt) } else { h.away += dt; if (h.away > 0.9) this.his = null } }
+  }
+  melt(x, y, t, dt) {
+    const R = MELT.from + (MELT.to - MELT.from) * (1 - Math.exp(-t / 3.2)) , [i0, j0, i1, j1] = cells(x - R, y - R, x + R, y + R), g = smooth(0, MELT.grow, t) * MELT.rate * dt
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const d = Math.hypot(nodeX(i) - x, nodeY(j) - y), k = j * GRID.nx + i; if (d < R && this.h[k] > 0) this.h[k] = Math.max(0, this.h[k] - g * (1 - smooth(R * 0.55, R, d)) * (0.6 + this.h[k] * 0.12)) }
+    slump(this.h, i0, j0, i1, j1); this.touchSnow(x - R, y - R, x + R, y + R)
+  }
+
+  // ---- the end ------------------------------------------------------------------------------------------------------
+
+  begin() {
+    const T = this.things, d = this.dad; this.held = null; this.hand = null; this.wait = null; this.falls = []; d.queue = []; d.act = null; d.flinch = 0
+    T.box.where = 'held'; Object.assign(T.driver, { where: 'slot', x: SLOT.driver[0], y: SLOT.driver[1], path: null, vx: 0, vy: 0 })
+    for (const id of ['salt', 'pepper', 'bread', 'watch', 'cup']) { const q = T[id]; q.path = null; q.vx = q.vy = 0; if (q.where === 'held' || q.where === 'his') this.rest(q); else if (q.where === 'rest' || q.where === 'slide' || q.where === 'lap' || q.where === 'brought' || q.where === 'home' || q.where === 'hand') { q.where = 'slot'; [q.x, q.y] = SLOT[id] } }
+    this.end = { step: 'take', t: 0, melt: 0 }; this.emit('end', { step: 'take' })
+  }
+  stepEnd(dt) {
+    const e = this.end; e.t += dt
+    if (e.step === 'play' || e.step === 'rest') this.sink(dt, e.step === 'play' ? 0.16 : 0.75)
+    if (e.t >= END[e.step]) { e.step = e.step === 'stopped' && this.things.driver.where === 'his' ? 'mend' : NEXT[e.step]; e.t = 0; this.emit('end', { step: e.step }); if (e.step === 'say') this.speak(LAST) }
+  }
+  // while the tune plays, the snow goes down
+  sink(dt, rate) {
+    const n = 12, e = this.end, was = e.row || 0, by = (rate * dt * GRID.ny) / n; e.row = (was + n) % GRID.ny
+    for (let q = 0; q < n; q++) { const j = (was + q) % GRID.ny; for (let i = 0; i < GRID.nx; i++) { const k = j * GRID.nx + i; if (this.h[k] > 0) this.h[k] = Math.max(0, this.h[k] - by * (0.7 + 0.6 * noise(i * 0.12, j * 0.12, 9))) } }
+    const y0 = nodeY(was); this.touchSnow(-TABLE.half - 1, y0 - 1, TABLE.half + 1, y0 + nodeY(n) + 1)
+  }
+
+  // ---- put away and taken out again ---------------------------------------------------------------------------------
+
+  save() {
+    const T = {}; for (const [id, q] of Object.entries(this.things)) { // what is on its way is saved as having got there
+      const s = { where: q.where, x: q.x, y: q.y, size: q.size, packed: q.packed, tries: q.tries }
+      if (s.where === 'hand') s.where = q.y < HERS.zone + 4 ? 'slot' : 'rest'
+      if (s.where === 'slide') s.where = q.path ? (q.path.stay ? 'place' : 'slot') : q.y < HERS.zone ? 'slot' : 'rest'
+      if (['home', 'lap', 'brought'].includes(s.where)) s.where = 'slot'
+      if (s.where === 'held') s.where = 'his'
+      if (s.where === 'slot') [s.x, s.y] = SLOT[id]; if (s.where === 'place') [s.x, s.y] = [HIS.cup[0], 74]
+      T[id] = s
+    }
+    const d = this.dad, queue = [...(d.act ? [{ id: d.act.id, hard: d.act.hard, again: true }] : []), ...d.queue]
+    return JSON.stringify({ save: SAVE, version: this.version, seed: this.seed, snow: pack(this.h), T, queue, count: { ...d.count }, learnt: this.learnt, pushes: this.pushes, end: this.end && { step: this.end.step, t: 0 } })
+  }
+  static load(text) {
+    const o = JSON.parse(text); if (o.save !== SAVE && o.save !== 3) throw new Error('an older save')
+    const s = new Sim(o.version, o.seed); s.h = unpack(o.snow)
+    for (const [id, q] of Object.entries(o.T)) if (s.things[id]) Object.assign(s.things[id], q, { tries: q.tries || 0, packed: q.packed || 0 })
+    s.dad.count = o.count; for (const q of o.queue) { if (q.again) s.dad.count[q.id]--; s.dad.queue.push({ id: q.id, hard: q.hard }); s.things[q.id].where = 'his' }
+    s.learnt = o.learnt; s.pushes = o.pushes; s.end = o.end ? { ...o.end, melt: 0 } : null
+    if (s.end) { if (['open', 'play', 'stopped'].includes(s.end.step)) s.end.step = 'take'; if (s.end.step === 'rest') s.end.step = 'mend'; s.things.box.where = 'held'; if (s.end.step === 'say' || s.end.step === 'over') { s.dad.line = LAST; s.dad.lineAt = 0; s.dad.lineTime = 6 } }
+    else if (s.things.box.where === 'his') s.begin()
+    s.open = openness(s.h); return s
+  }
+}
+
+// a smooth way through the points; s counts them
+function along(p, s) {
+  const i = Math.min(p.length - 2, Math.floor(s)), u = s - i, a = p[Math.max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.min(p.length - 1, i + 2)]
+  const f = (k) => 0.5 * (2 * b[k] + (c[k] - a[k]) * u + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * u * u + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * u * u * u)
+  return [f(0), f(1)]
+}
+
+return {SLOT, HIS, ACTS, LAST, readTime, END, Sim, along}
+})()
+M['sound.js'] = (() => {
+const { KINDS } = M['constants.js']
+const { clamp, smooth } = M['snow.js']
+// Everything that is heard, made on the spot. Snow swallows sound: with every furrow the kitchen comes back.
+
+
+
+// the tune, in quarters of a second and a bit: [note, length]; it has always stopped before the last but one line
+const N = (n) => 440 * 2 ** ((n - 69) / 12)
+const BEAT = 0.36
+const TUNE = [[74, 1], [79, 1], [83, 1], [81, 2], [79, 1], [76, 1], [79, 1], [84, 1], [83, 3], [74, 1], [79, 1], [83, 1], [86, 2], [84, 1], [83, 1], [81, 1], [79, 1], [78, 1.5]] // and here it stops, one step below home
+const REST = [[78, 1], [79, 1], [81, 1], [83, 2], [79, 1], [76, 1], [79, 1], [83, 1], [81, 2], [78, 1], [79, 1], [81, 1], [83, 1], [84, 2], [83, 1], [81, 1], [79, 1], [78, 1], [79, 4]]
+const MENDED = [...TUNE.slice(9, -1), ...REST] // from the second line on, and past the place
+const BASS = [55, 50, 52, 50, 55, 52, 50, 55, 48, 50, 55] // one to a bar, under the mended tune
+const tuneLength = (t) => t.reduce((a, [, l]) => a + l, 0) * BEAT
+
+// noise and the echo of a room, worked out once while the game loads
+let seed = 1; const hiss = () => { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return seed / 2147483648 }
+const NOISE = new Float32Array(132000).map(hiss), ROOM = [0, 1].map(() => new Float32Array(48000).map((_, i) => hiss() * Math.pow(1 - i / 48000, 3.2)))
+
+class Sound {
+  constructor(on) { this.want = on; this.c = null; this.hushed = false; this.open = 0; this.played = [] }
+  // made while the game loads, because that takes a moment, and asleep until the first touch
+  make() { if (this.c || this.dead) return; try { const A = window.AudioContext || window.webkitAudioContext; if (!A) return; this.c = new A({ latencyHint: 'interactive' }); this.build(this.c); if (this.c.state === 'running') this.c.suspend()?.catch?.(() => {}) } catch { this.fail() } }
+  // the browser lets it begin only when a finger lifts; opened from the home screen it may begin with the touch
+  wake() { this.make(); try { if (this.c && !this.hushed && (this.c.state !== 'running' || !this.awake)) { this.awake = true; this.c.resume()?.catch?.(() => {}) } } catch { this.fail() } }
+  fail() { try { this.c?.close?.()?.catch?.(() => {}) } catch { /* it was never there */ } this.c = null; this.dead = true; this.wake = () => {} }
+  safe(f) { if (!this.c || this.dead) return; try { f(this.c, this.c.currentTime) } catch { this.fail() } }
+  on(v) { this.want = v; this.safe((c, t) => this.main.gain.setTargetAtTime(v ? 0.9 : 0, t, 0.04)) }
+  hush(v) { this.hushed = v; this.safe((c) => (v || !this.awake ? c.suspend() : c.resume())?.catch?.(() => {})) }
+
+  build(c) {
+    const t = c.currentTime; this.main = c.createGain(); this.main.gain.value = this.want ? 0.9 : 0; const guard = c.createDynamicsCompressor(); guard.threshold.value = -10; guard.ratio.value = 6; guard.release.value = 0.2; this.main.connect(guard); guard.connect(c.destination)
+    const b = this.noise = c.createBuffer(1, NOISE.length, c.sampleRate); b.copyToChannel(NOISE, 0)
+    // a small room, added a moment later: working it out must not hold up a touch
+    this.room = c.createGain(); const wet = c.createGain(); wet.gain.value = 0.16; wet.connect(this.main)
+    const furnish = () => this.safe(() => { const r = c.createBuffer(2, ROOM[0].length, c.sampleRate); r.copyToChannel(ROOM[0], 0); r.copyToChannel(ROOM[1], 1); const v = c.createConvolver(); v.buffer = r; this.room.connect(v); v.connect(wet) }); setTimeout(furnish, 900)
+    // the kitchen, behind the snow
+    this.wall = c.createBiquadFilter(); this.wall.type = 'lowpass'; this.wall.frequency.value = 170; this.wall.Q.value = 0.3; this.kitchen = c.createGain(); this.kitchen.gain.value = 0.25; this.wall.connect(this.kitchen); this.kitchen.connect(this.main)
+    const loop = (type, f, Q, gain, to) => { const s = c.createBufferSource(); s.buffer = b; s.loop = true; const g = c.createBiquadFilter(); g.type = type; g.frequency.value = f; g.Q.value = Q; const v = c.createGain(); v.gain.value = gain; s.connect(g); g.connect(v); v.connect(to); s.start(t, Math.abs(f % 2.7)); return { g, v } }
+    this.rain = loop('bandpass', 1500, 0.35, 0.16, this.wall); loop('lowpass', 240, 0.4, 0.3, this.wall); this.fire = loop('lowpass', 130, 0.6, 0.34, this.wall)
+    // what slides: a crunch in the snow, a hiss on the wood
+    this.crunch = loop('bandpass', 620, 0.8, 0, this.main); this.hiss = loop('bandpass', 2300, 0.9, 0, this.main); this.next = t + 0.3; this.clock = 0
+  }
+
+  voice(to, type, f, t, a, hold, end, bend = 0) { const c = this.c, o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.setValueAtTime(f, t); if (bend) o.frequency.exponentialRampToValueAtTime(Math.max(20, bend), t + hold + end); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a, t + 0.004); g.gain.setTargetAtTime(0.0001, t + hold, end / 4); o.connect(g); g.connect(to); o.start(t); o.stop(t + hold + end * 1.6); return g }
+  burst(to, type, f, Q, t, a, time, f2 = 0) { const c = this.c, s = c.createBufferSource(), g = c.createBiquadFilter(), v = c.createGain(); s.buffer = this.noise; g.type = type; g.frequency.setValueAtTime(f, t); if (f2) g.frequency.exponentialRampToValueAtTime(f2, t + time); g.Q.value = Q; v.gain.setValueAtTime(0.0001, t); v.gain.exponentialRampToValueAtTime(a * 2.6, t + Math.min(0.012, time * 0.2)); v.gain.exponentialRampToValueAtTime(0.0001, t + time); s.connect(g); g.connect(v); v.connect(to); s.start(t, (t * 7.31) % 2, time + 0.05) }
+  tine(t, note, a = 0.2, dull = 1) { const f = N(note), g = this.c.createGain(); g.connect(this.main); g.connect(this.room); for (const [m, k, l] of [[1, 1, 1.5], [2.01, 0.28, 0.8], [4.1, 0.2 * dull, 0.3], [6.3, 0.09 * dull, 0.14]]) this.voice(g, 'sine', f * m, t, a * k, 0.004, l * 1.5); if (dull > 0.5) this.burst(g, 'highpass', 5000, 0.5, t, a * 0.08, 0.018) }
+  thud(t, a, f = 110) { this.voice(this.main, 'sine', f, t, a, 0.012, 0.16, f * 0.55); this.burst(this.main, 'lowpass', 520, 0.5, t, a * 0.8, 0.07) }
+  clinkOf(t, a, f) { for (const [m, k, l] of [[1, 1, 0.5], [2.76, 0.6, 0.35], [5.4, 0.35, 0.18]]) this.voice(this.main, 'sine', f * m, t, a * k, 0.002, l) }
+
+  play(name) {
+    this.played.push(name); if (this.played.length > 60) this.played.shift()
+    this.safe((c, t) => {
+      if (name === 'touch') this.burst(this.main, 'lowpass', 700, 0.4, t, 0.12, 0.09)
+      if (name === 'nudge') this.burst(this.main, 'bandpass', 1100, 1, t, 0.08, 0.05)
+      if (name === 'chord') { const g = this.chord = c.createGain(); g.gain.value = 1; g.connect(this.main); g.connect(this.room); for (const [n, a] of [[33, 0.2], [40, 0.17], [45, 0.17], [48, 0.12], [52, 0.12], [57, 0.1], [60, 0.09], [64, 0.07]]) { this.voice(g, 'sawtooth', N(n) * 1.003, t, a * 0.55, 1.1, 1.3); this.voice(g, 'sawtooth', N(n) * 0.996, t, a * 0.55, 1.1, 1.3) } this.voice(g, 'sine', 62, t, 0.75, 0.05, 0.7, 34); this.burst(g, 'lowpass', 3200, 0.4, t, 0.2, 0.5, 200); this.burst(g, 'highpass', 5200, 0.3, t, 0.05, 1.3) }
+      if (name === 'slurp') { if (this.chord) this.chord.gain.setTargetAtTime(0, t, 0.02); this.burst(this.main, 'bandpass', 700, 5, t + 0.02, 0.8, 0.52, 2600); this.burst(this.main, 'bandpass', 1500, 9, t + 0.1, 0.5, 0.4, 3400); for (let i = 0; i < 7; i++) this.voice(this.main, 'sine', 420 + i * 60, t + 0.08 + i * 0.055, 0.05, 0.004, 0.05, 700 + i * 90) }
+    })
+  }
+  // the tune from one place to another; returns at once
+  tune(list, full, late = 0) { this.safe((c, t) => { let u = t + 0.12 - late, beat = 0; for (const [n, l] of list) { if (u < t) { u += l * BEAT; beat += l; continue } this.tine(u, n, 0.15); if (full && beat % 3 === 0) { const b = BASS[(beat / 3) % BASS.length]; this.tine(u, b + 12, 0.12, 0.3); this.tine(u + BEAT, b + 19, 0.07, 0.3); this.tine(u + BEAT * 2, b + 24, 0.06, 0.3) } else if (full && l >= 2) this.tine(u + BEAT, n - 12, 0.05, 0.3); u += l * BEAT; beat += l } }) }
+
+  // sound that begins only now, in the middle of the tune, joins it where it is
+  join(sim) { const e = sim.end; if (e && e.step === 'play') this.tune(TUNE, false, e.t); if (e && e.step === 'rest') this.tune(MENDED, true, e.t) }
+  event(e, sim) {
+    const id = e.id, big = id && KINDS[id].mass; if (['say', 'flinch', 'act', 'laid', 'waits', 'eaten', 'lap', 'hishand'].includes(e.type) === false) this.played.push(e.type); if (this.played.length > 60) this.played.shift()
+    this.safe((c, t) => {
+      if (e.type === 'taken') { this.burst(this.main, 'bandpass', 1900, 1.2, t, 0.05, 0.035); if (id === 'box') this.tine(t + 0.02, 74, 0.05) }
+      if (e.type === 'arrived') { this.thud(t, 0.42 + big * 0.02, 128 - big * 4); this.burst(this.main, 'bandpass', 1300, 0.8, t + 0.01, 0.07, 0.05) }
+      if (e.type === 'stopped') { this.thud(t, 0.34, 150); this.burst(this.main, 'bandpass', 1700, 0.8, t, 0.08, 0.04) }
+      if (e.type === 'clink') { this.clinkOf(t, 0.13, 1480); this.clinkOf(t + 0.05, 0.06, 1910); this.thud(t, 0.3, 90) }
+      if (e.type === 'stuck') { this.burst(this.main, 'lowpass', e.heavy ? 420 : 800, 0.5, t, e.heavy ? 0.5 : 0.1, e.heavy ? 0.24 : 0.12); if (e.heavy) this.voice(this.main, 'sine', 74, t, 0.4, 0.02, 0.22, 44); if (id === 'box') this.tine(t + 0.05, [74, 79, 83][sim.dad.flinches % 3], 0.07, 0.4) }
+      if (e.type === 'strain') this.burst(this.main, 'lowpass', 360, 0.6, t, 0.2, 0.16)
+      if (e.type === 'bump') { this.thud(t, 0.3, 170); if (e.other === 'box' || id === 'box') this.tine(t + 0.02, 79, 0.08, 0.6) }
+      if (e.type === 'put') { this.burst(this.main, 'bandpass', 900, 1, t, 0.1, 0.05); if (id === 'box' && e.first) { this.tine(t + 0.1, 74, 0.11, 0.7); this.tine(t + 0.1 + BEAT, 79, 0.09, 0.7) } if (id === 'cup') this.clinkOf(t, 0.05, 2300) }
+      if (e.type === 'broke') { for (let i = 0; i < 6; i++) this.burst(this.main, 'bandpass', 1200 + i * 260, 1.6, t + i * 0.022, 0.12, 0.03) }
+      if (e.type === 'act') { if (id === 'salt') for (let i = 0; i < 7; i++) this.burst(this.main, 'highpass', 5200, 0.6, t + 0.85 + i * 0.12, 0.05, 0.05); if (id === 'pepper') for (let i = 0; i < 5; i++) this.burst(this.main, 'bandpass', 1500, 2, t + 0.85 + i * 0.17, 0.09, 0.09); if (id === 'watch') for (let i = 0; i < 9; i++) this.burst(this.main, 'bandpass', 4200, 5, t + 1.6 + i * 0.09, 0.12, 0.016); if (id === 'cup') for (let i = 0; i < 6; i++) this.burst(this.main, 'bandpass', 2600, 1, t + 1.9 + i * 0.28, 0.03, 0.16) }
+      if (e.type === 'sent') this.burst(this.main, 'bandpass', 1500, 0.8, t, 0.06, 0.06)
+      if (e.type === 'placed') this.clinkOf(t, 0.09, 1900)
+      if (e.type === 'end') {
+        if (e.step === 'take') this.thud(t, 0.5, 90)
+        if (e.step === 'open') { this.burst(this.main, 'bandpass', 640, 3, t + 0.4, 0.07, 0.7, 980); this.burst(this.main, 'bandpass', 2900, 2, t + 1.2, 0.1, 0.03) }
+        if (e.step === 'play') this.tune(TUNE, false); if (e.step === 'stopped') { this.burst(this.main, 'bandpass', 2300, 3, t, 0.2, 0.025); this.voice(this.main, 'triangle', 190, t, 0.06, 0.01, 0.1) }
+        if (e.step === 'mend') for (let i = 0; i < 16; i++) this.burst(this.main, 'bandpass', 3100 + (i % 3) * 500, 5, t + 1.1 + i * 0.17 + (i % 4 === 3 ? 0.09 : 0), 0.13, 0.018)
+        if (e.step === 'rest') this.tune(MENDED, true)
+      }
+    })
+  }
+
+  // told in every picture: what slides, and how open the table is
+  tell(sim, app) {
+    if (!this.c || this.dead) return
+    this.safe((c, t) => {
+      let v = 0, snow = 0, size = 1; for (const q of Object.values(sim.things)) if (q.where === 'slide') { const w = Math.hypot(q.vx, q.vy); if (w > v) { v = w; snow = q.path ? 0.5 : clamp((q.load || 0) / 110, 0, 1); size = KINDS[q.id].mass } } if (app.intro) v = 0
+      const k = clamp(v / 130, 0, 1); this.crunch.v.gain.setTargetAtTime(k * snow * 0.42, t, 0.02); this.crunch.g.frequency.setTargetAtTime(380 + k * 700 - size * 14, t, 0.03); this.hiss.v.gain.setTargetAtTime(k * (0.05 + (1 - snow) * 0.13), t, 0.02); this.hiss.g.frequency.setTargetAtTime(900 + k * 1500 - size * 40, t, 0.03)
+      const want = app.intro ? (app.intro.step === 'house' || app.intro.step === 'window' ? 0.45 : 0.04) : sim.end ? (sim.end.step === 'play' ? 0.6 : sim.end.step === 'over' || sim.end.step === 'say' ? 1 : 0.8) : clamp(sim.open.way * 0.62 + sim.open.all * 0.5, 0, 1); this.open += (want - this.open) * 0.012
+      const o = this.open; this.wall.frequency.setTargetAtTime(150 * 2 ** (o * 5.3), t, 0.1); this.kitchen.gain.setTargetAtTime(0.22 + o * 0.62, t, 0.1)
+      // the clocks next door, each at its own pace, and the fire
+      if (t > this.next - 0.1) { this.next = Math.max(this.next, t); const i = this.clock++, at = this.next, each = [[0, 2200, 0.3], [3, 1500, 0.2], [5, 3100, 0.17]]; for (const [m, f, a] of each) if (!m || i % m === 0 || i % m === 2) { const q = i % 2 ? f : f * 0.84; this.burst(this.wall, 'bandpass', q, 6, at + m * 0.031, a * (0.4 + smooth(0.2, 0.9, o)), 0.022); this.voice(this.wall, 'sine', q * 0.4, at + m * 0.031, a * 0.1, 0.002, 0.03) } if ((i * 7) % 11 < 3) this.burst(this.wall, 'bandpass', 900 + ((i * 317) % 1400), 2, at + 0.2, 0.2, 0.02); this.next += 0.5 }
+    })
+  }
+}
+
+return {BEAT, TUNE, REST, MENDED, tuneLength, Sound}
+})()
+M['paint.js'] = (() => {
+const { clamp, lerp, noise } = M['snow.js']
+// Tools for painting: kept pictures, brush strokes, limbs.
+
+
+function kept(w, h) { const c = document.createElement('canvas'); c.width = Math.ceil(w); c.height = Math.ceil(h); const g = c.getContext('2d', { willReadFrequently: true }); return [c, g] }
+function dice(a) { return () => { a = (a + 0x6d2b79f5) | 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 } }
+const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`
+const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
+const hex = (s) => [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)]
+
+// the same for colours that stay the same: the text is made only once
+const said = new WeakMap()
+function tone(c, a = 1) { let m = said.get(c); if (!m) said.set(c, m = new Map()); let t = m.get(a); if (!t) m.set(a, t = rgb(c, a)); return t }
+const limbs = new WeakMap()
+
+// goes over a finished picture once more with a brush: strokes that take their colour from what is there. In pixels of the canvas.
+function brush(c, g, { n, long, wide, angle, jitter = 10, alpha = 0.55, seed = 1, box = null }) {
+  const r = dice(seed), W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data, [bx, by, bw, bh] = box || [0, 0, W, H]
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.lineCap = 'round'
+  for (let i = 0; i < n; i++) {
+    const x = bx + r() * bw, y = by + r() * bh, k = ((y | 0) * W + (x | 0)) * 4; if (d[k + 3] < 250) continue
+    const a = (typeof angle === 'function' ? angle(x, y) : angle) + (r() - 0.5) * 0.7, l = long * (0.4 + r() * 0.8), j = (r() - 0.5) * jitter * 2, ex = x + Math.cos(a) * l, ey = y + Math.sin(a) * l
+    const q = ((clamp(ey, 0, H - 1) | 0) * W + (clamp(ex, 0, W - 1) | 0)) * 4; if (Math.abs(d[q] - d[k]) + Math.abs(d[q + 1] - d[k + 1]) + Math.abs(d[q + 2] - d[k + 2]) > 70 || d[q + 3] < 250) continue
+    g.strokeStyle = `rgba(${d[k] + j | 0},${d[k + 1] + j | 0},${d[k + 2] + j * 0.8 | 0},${alpha})`; g.lineWidth = wide * (0.5 + r() * 0.8); g.beginPath(); g.moveTo(x - Math.cos(a) * l, y - Math.sin(a) * l); g.quadraticCurveTo(x + (r() - 0.5) * l * 0.4, y + (r() - 0.5) * l * 0.4, ex, ey); g.stroke()
+  }
+  g.restore()
+}
+
+function glow(g, x, y, r, c, a, mid = 0.4) { const q = g.createRadialGradient(x, y, 0, x, y, r); q.addColorStop(0, rgb(c, a)); q.addColorStop(mid, rgb(c, a * 0.38)); q.addColorStop(1, rgb(c, 0)); g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2) }
+
+// a round limb from one point to another, lit from `light` (an angle), dark at the far side
+function limb(g, x0, y0, w0, x1, y1, w1, tones, light = -Math.PI / 2) {
+  let t = limbs.get(tones); if (!t) { const [dark, base, lit] = tones; limbs.set(tones, t = [rgb(mix(base, lit, 0.7)), rgb(lit), rgb(base), rgb(dark)]) }
+  const a = Math.atan2(y1 - y0, x1 - x0), nx = -Math.sin(a), ny = Math.cos(a), s = nx * Math.cos(light) + ny * Math.sin(light) >= 0 ? 1 : -1, w = Math.max(w0, w1) / 2, mx = (x0 + x1) / 2, my = (y0 + y1) / 2
+  const q = g.createLinearGradient(mx + nx * s * w, my + ny * s * w, mx - nx * s * w, my - ny * s * w); q.addColorStop(0, t[0]); q.addColorStop(0.22, t[1]); q.addColorStop(0.55, t[2]); q.addColorStop(1, t[3])
+  g.fillStyle = q; g.beginPath(); g.arc(x0, y0, w0 / 2, a + Math.PI / 2, a - Math.PI / 2); g.arc(x1, y1, w1 / 2, a - Math.PI / 2, a + Math.PI / 2); g.closePath(); g.fill()
+}
+function line(g, pts, w, c) { g.strokeStyle = c; g.lineWidth = w; g.lineCap = g.lineJoin = 'round'; g.beginPath(); g.moveTo(pts[0], pts[1]); if (pts.length === 6) g.quadraticCurveTo(...pts.slice(2)); else for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i], pts[i + 1]); g.stroke() }
+
+// a picture from a field of heights: z(x, y) gives [height, r, g, b] or null outside. Lit by the lamp from above and in front, and by the blue window from the left.
+function relief(w, h, K, x0, y0, z, { lamp = [0.05, -0.72, 0.62], lampC = [1.28, 1.0, 0.7], sky = [-0.85, -0.1, 0.42], skyC = [0.2, 0.34, 0.62], amb = [0.2, 0.17, 0.2], cast = 1 } = {}) {
+  const [c, g] = kept(w * K, h * K), W = c.width, H = c.height, n = W * H, Z = new Float32Array(n).fill(-999), C = new Float32Array(n * 3)
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const v = z(x0 + i / K, y0 + j / K); if (v) { const k = j * W + i; Z[k] = v[0]; C[k * 3] = v[1]; C[k * 3 + 1] = v[2]; C[k * 3 + 2] = v[3] } }
+  const im = g.createImageData(W, H), d = im.data, steps = [1.5, 3, 5, 8, 12, 17]
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const k = j * W + i, a = Z[k]; if (a < -900) continue
+    const l = i > 0 && Z[k - 1] > -900 ? Z[k - 1] : a - 1.6 / K, r = i < W - 1 && Z[k + 1] > -900 ? Z[k + 1] : a - 1.6 / K, u = j > 0 && Z[k - W] > -900 ? Z[k - W] : a - 1.6 / K, b = j < H - 1 && Z[k + W] > -900 ? Z[k + W] : a - 1.6 / K
+    let nx = (l - r) * K / 2, ny = (u - b) * K / 2; const m = 1 / Math.sqrt(nx * nx + ny * ny + 1); nx *= m; ny *= m; const nz = m
+    let sh = 1
+    if (cast) for (const s of steps) { const q = Math.round(i + lamp[0] * s * K), p = Math.round(j + lamp[1] * s * K); if (q < 0 || p < 0 || q >= W || p >= H) break; const over = Z[p * W + q] - (a + lamp[2] * s) ; if (over > 0) sh = Math.min(sh, 1 - Math.min(1, over / (0.8 + s * 0.22)) * 0.85 * cast) }
+    const L1 = Math.max(0, (nx * lamp[0] + ny * lamp[1] + nz * lamp[2]) * 0.88 + 0.12) * sh, L2 = Math.max(0, nx * sky[0] + ny * sky[1] + nz * sky[2]), rim = Math.pow(1 - nz, 2) * (nx < 0 ? 0.55 : 0.08)
+    for (let q = 0; q < 3; q++) { const v = C[k * 3 + q] * (amb[q] + L1 * lampC[q] + (L2 * 0.62 + rim) * skyC[q]); d[k * 4 + q] = 255 * Math.pow(1 - Math.exp(-v * 1.55), 0.88) }
+    // a soft edge
+    let near = 0; if (i > 0 && Z[k - 1] > -900) near++; if (i < W - 1 && Z[k + 1] > -900) near++; if (j > 0 && Z[k - W] > -900) near++; if (j < H - 1 && Z[k + W] > -900) near++
+    d[k * 4 + 3] = near === 4 ? 255 : near === 3 ? 170 : 80
+  }
+  g.putImageData(im, 0, 0); g.setTransform(K, 0, 0, K, -x0 * K, -y0 * K); return [c, g]
+}
+
+
+return {kept, dice, rgb, mix, hex, tone, brush, glow, limb, line, relief, noise}
+})()
+M['hands.js'] = (() => {
+const { lerp } = M['snow.js']
+const { L } = M['layout.js']
+const { limb, line, mix, rgb, tone } = M['paint.js']
+// Hands and arms, built from joints: his at the far end, strong and stained, and hers at the near edge.
+
+
+
+
+const HIS_SKIN = { dark: [84, 40, 26], base: [186, 116, 78], lit: [246, 190, 138], crease: [92, 42, 28], nail: [232, 186, 150], stain: true }
+const HER_SKIN = { dark: [70, 46, 62], base: [188, 138, 124], lit: [246, 208, 182], crease: [120, 72, 74], nail: [236, 190, 184], stain: false }
+
+const POSES = { // curl of the fingers, how far they stand apart, the thumb, how much the back of the hand is arched
+  rest: { curl: 0.34, spread: 0.55, thumb: 0.35, up: 0 }, flat: { curl: 0.05, spread: 0.8, thumb: 0.7, up: 0 }, over: { curl: 0.42, spread: 0.95, thumb: 0.8, up: 0 }, grip: { curl: 0.72, spread: 0.3, thumb: 0.15, up: 0 },
+  pinch: { curl: 0.6, spread: 0.12, thumb: 0.02, up: 0 }, reach: { curl: 0.12, spread: 0.7, thumb: 0.6, up: 0 }, fist: { curl: 0.98, spread: 0, thumb: 0.05, up: 0 }, open: { curl: 0.22, spread: 0.6, thumb: 0.85, up: 1 }, push: { curl: 0.2, spread: 0.35, thumb: 0.4, up: 0 },
+}
+const blend = (p, q, t) => ({ curl: lerp(p.curl, q.curl, t), spread: lerp(p.spread, q.spread, t), thumb: lerp(p.thumb, q.thumb, t), up: lerp(p.up, q.up, t) })
+
+const FINGERS = [[-11.2, 25, 25, 8.4], [-3.9, 27.5, 28.5, 8.9], [3.6, 26.5, 26, 8.5], [10.6, 23, 19.5, 7.2]] // root x, root y, length, width; the first lies next to the thumb
+
+// wrist at (x, y); the fingers go in the direction `angle` (0 is down the picture); inner: +1 when the thumb lies to the right
+function hand(g, x, y, angle, size, pose, inner, skin) {
+  const { curl, spread, thumb, up } = pose , T = skin.tones ??= [skin.dark, skin.base, skin.lit]
+  const [B0, B1, B2] = skin.backs ??= [rgb(mix(skin.base, skin.lit, 0.35)), rgb(mix(skin.base, skin.lit, 0.7)), rgb(mix(skin.base, skin.dark, 0.45))]
+  g.save(); g.translate(x, y); g.rotate(angle); g.scale(-inner * size, size) // drawn with the thumb at -x
+  const lightAt = -Math.PI / 2 - angle * -inner, face = up > 0.5
+  const seg = (a, b, w0, w1) => { limb(g, a[0], a[1], w0, b[0], b[1], w1, T, lightAt) }
+  // the thumb lies under the palm when the hand is palm down
+  const th = () => { const a0 = lerp(0.12, 1.0, thumb), p0 = [-10, 8], p1 = [p0[0] - Math.sin(a0) * 13, p0[1] + Math.cos(a0) * 13], a1 = a0 - lerp(0.55, 0.12, thumb) - curl * 0.2, p2 = [p1[0] - Math.sin(a1) * 11, p1[1] + Math.cos(a1) * 11], a2 = a1 - 0.18, p3 = [p2[0] - Math.sin(a2) * 7.5, p2[1] + Math.cos(a2) * 7.5]
+    line(g, [p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]], 11.6, tone(skin.dark, 0.85)); seg(p0, p1, 12, 10.4); seg(p1, p2, 10.2, 9.4); seg(p2, p3, 9.4, 7.8)
+    if (!face) { g.save(); g.translate(p3[0], p3[1]); g.rotate(-a2 * -1); g.fillStyle = tone(skin.nail); g.beginPath(); g.ellipse(0, 0.8, 2.7, 3.3, 0, 0, 7); g.fill(); g.restore() } }
+  if (!face) th()
+  // palm or back
+  const back = () => { const q = g.createLinearGradient(-15, 0, 15, 0); q.addColorStop(0, B0); q.addColorStop(0.45, B1); q.addColorStop(1, B2); g.fillStyle = tone(skin.dark, 0.9); palm(g, 1); g.fill(); g.fillStyle = q; palm(g, 0); g.fill() }
+  const fingers = () => { for (const i of [3, 0, 2, 1]) {
+    const [rx, ry, len, w] = FINGERS[i], fan = (i - 1.5) * lerp(0.05, 0.2, spread) + (i === 3 ? 0.05 * spread : 0), k = [len * 0.47 * (1 - 0.32 * curl), len * 0.3 * (1 - 0.72 * curl), len * 0.25 * (1 - 0.92 * curl)]
+    const p0 = [rx, ry - 3], a = -fan, p1 = [rx - Math.sin(a) * k[0], ry + Math.cos(a) * k[0]], a1 = a * (1 - curl * 0.7), p2 = [p1[0] - Math.sin(a1) * k[1], p1[1] + Math.cos(a1) * k[1]], a2 = a * (1 - curl * 1.2), p3 = [p2[0] - Math.sin(a2) * k[2], p2[1] + Math.cos(a2) * k[2]]
+    line(g, [p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]], w + 1.5, tone(skin.dark, 0.8)); if (curl > 0.5) { seg(p2, p3, w * 0.92, w * 0.86); seg(p1, p2, w, w * 0.94) } else { seg(p1, p2, w * 0.98, w * 0.92); seg(p2, p3, w * 0.92, w * 0.8) } seg(p0, p1, w * 1.05, w)
+    if (!face) { // knuckles, joints, nails
+      g.fillStyle = tone(skin.lit, 0.4); g.beginPath(); g.ellipse(p1[0], p1[1], w * 0.34, w * 0.26, 0, 0, 7); g.fill(); line(g, [p1[0] - w * 0.26, p1[1] + 0.9, p1[0], p1[1] + 1.8, p1[0] + w * 0.26, p1[1] + 0.9], 0.8, tone(skin.crease, 0.6)); line(g, [p1[0] - w * 0.22, p1[1] - 1.4, p1[0], p1[1] - 0.8, p1[0] + w * 0.22, p1[1] - 1.4], 0.6, tone(skin.crease, 0.4))
+      if (curl < 0.62) { g.save(); g.translate(p3[0], p3[1]); g.rotate(a2); g.fillStyle = tone(skin.crease, 0.5); g.beginPath(); g.ellipse(0, 0.4, w * 0.31, w * 0.42 * (1 - curl * 0.7), 0, 0, 7); g.fill(); g.fillStyle = tone(skin.nail); g.beginPath(); g.ellipse(0, 0.9, w * 0.27, w * 0.36 * (1 - curl * 0.7), 0, 0, 7); g.fill(); g.restore() }
+      if (skin.stain && i < 2 && curl < 0.7) { g.fillStyle = 'rgba(30,20,22,.4)'; g.beginPath(); g.ellipse(p3[0], p3[1] + w * 0.2, w * 0.4, w * 0.3, 0, 0, 7); g.fill() }
+    } else { line(g, [p1[0] - w * 0.36, p1[1], p1[0] + w * 0.36, p1[1]], 0.8, tone(skin.crease, 0.5)); line(g, [p2[0] - w * 0.32, p2[1], p2[0] + w * 0.32, p2[1]], 0.7, tone(skin.crease, 0.45)) }
+  } }
+  if (face) { fingers(); back(); th(); line(g, [-12, 21, -3, 17, -5, 5], 0.9, tone(skin.crease, 0.6)); line(g, [-11, 23, 2, 20, 12, 13], 0.9, tone(skin.crease, 0.55)); g.fillStyle = tone(skin.lit, 0.35); g.beginPath(); g.ellipse(6, 9, 6, 9, 0.1, 0, 7); g.fill() }
+  else {
+    fingers(); back()
+    for (let i = 0; i < 4; i++) { const [rx, ry] = FINGERS[i]; line(g, [rx * 0.55, 6, rx * 0.8, ry * 0.5, rx, ry - 5], 1.6, tone(skin.lit, 0.3)); line(g, [rx * 0.55 + 2, 7, rx * 0.8 + 2.4, ry * 0.5, rx + 3, ry - 5], 1.1, tone(skin.crease, 0.2)); g.fillStyle = tone(skin.lit, 0.5); g.beginPath(); g.ellipse(rx, ry - 1.5, 3.1, 2.5, 0, 0, 7); g.fill(); line(g, [rx - 2.4, ry + 1, rx, ry + 1.8, rx + 2.4, ry + 1], 0.8, tone(skin.crease, 0.35)) }
+    if (skin.stain) { for (const [a, b, w] of [[-4, 12, 5], [6, 16, 3.4], [-9, 19, 3]]) { g.fillStyle = 'rgba(40,26,24,.16)'; g.beginPath(); g.ellipse(a, b, w, w * 0.6, 0.5, 0, 7); g.fill() } line(g, [2, 5, 4, 11, 1, 16], 1.3, 'rgba(90,60,70,.28)') }
+  }
+  g.restore()
+}
+// a hand that keeps its pose is painted once and then only moved; of several that change, one is painted in each picture
+function keptHand(made, name, g, x, y, angle, size, pose, inner, skin) {
+  const about = Math.round(angle / 0.35) * 0.35, key = [about * 20, pose.curl * 24, pose.spread * 12, pose.thumb * 12, pose.up * 8, inner].map(Math.round).join(); let m = made[name]; const R = 100, S = 1.28
+  if (!m || m.K !== L.K) { // it changes too often to lie in main memory; if a phone drops it, it is painted again
+     const c = document.createElement('canvas'); c.width = c.height = Math.ceil(2 * R * L.K); const q = c.getContext('2d'); c.addEventListener('contextrestored', () => { m.key = '' }); m = made[name] = { c, g: q, K: L.K, key: '' } }
+  if (m.key !== key && m.key && (!made.free || made.busy === made.turn)) made.waiting = true
+  else if (m.key !== key) { made.busy = made.turn; made.waiting = false; m.key = key; m.g.setTransform(1, 0, 0, 1, 0, 0); m.g.clearRect(0, 0, m.c.width, m.c.height); m.g.setTransform(L.K, 0, 0, L.K, R * L.K, R * L.K); hand(m.g, 0, 0, about, S, pose, inner, skin) }
+  g.save(); g.translate(x, y); g.rotate(angle - about); g.scale(size / S, size / S); g.drawImage(m.c, -R, -R, 2 * R, 2 * R); g.restore()
+}
+function palm(g, o) { g.beginPath(); g.moveTo(-9 - o, -4); g.bezierCurveTo(-13 - o, 4, -16 - o, 14, -15.4 - o, 25 + o); g.quadraticCurveTo(-4, 31 + o, 6, 29 + o); g.quadraticCurveTo(13, 28 + o, 14.8 + o, 23 + o); g.bezierCurveTo(15 + o, 12, 11 + o, 4, 9 + o, -4); g.closePath() }
+
+// an arm bent at the elbow: from the shoulder to the wrist, the elbow falling to the side `out`
+function elbow(sx, sy, wx, wy, a, b, out) {
+  const dx = wx - sx, dy = wy - sy, d = Math.min(a + b - 0.5, Math.max(Math.abs(a - b) + 0.5, Math.hypot(dx, dy))), q = (a * a - b * b + d * d) / (2 * d), h = Math.sqrt(Math.max(0, a * a - q * q)), l = Math.hypot(dx, dy) || 1
+  return [sx + (dx / l) * q - (dy / l) * h * out, sy + (dy / l) * q + (dx / l) * h * out]
+}
+
+return {HIS_SKIN, HER_SKIN, POSES, blend, hand, keptHand, elbow}
+})()
+M['father.js'] = (() => {
+const { L, MID } = M['layout.js']
+const { brush, dice, glow, kept, limb, line, mix, noise, relief, rgb } = M['paint.js']
+const { HIS_SKIN, elbow, keptHand } = M['hands.js']
+const { clamp, lerp, smooth } = M['snow.js']
+// Her father. A painted head and body, and on them parts that move: lids, eyes, brows, moustache, spectacles, arms, hands.
+
+
+
+
+
+const bump = (x, y, cx, cy, rx, ry) => Math.exp(-(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2))
+const ball = (x, y, cx, cy, rx, ry, d, p = 2) => { const q = Math.abs((x - cx) / rx) ** p + Math.abs((y - cy) / ry) ** p; return q < 1 ? d * Math.sqrt(1 - q) : -99 }
+const most = (a, b, k) => { const h = clamp(0.5 + (0.5 * (a - b)) / k, 0, 1); return lerp(b, a, h) + k * h * (1 - h) }
+
+// the head, seen from in front, the middle between the eyes at (0, 0)
+function headAt(x, y) {
+  const ax = Math.abs(x)
+  let z = ball(x, y, 0, -13, 41, 48, 40, 2.2); z = most(z, ball(x, y, 0, 24, 33, 43, 36, 2.3), 6)
+  const ear = ball(ax, y, 43, 7, 8, 14, 9)
+  if (z < 0) { if (ear < 0) return null; const t = bump(ax, y, 43, 7, 4, 8); return [ear - 14 - t * 6, 0.86, 0.5, 0.38] }
+  z += 5.4 * bump(ax, y, 15, -13, 15, 6) + 3 * bump(x, y, 0, -9, 7, 7) // the brow
+  z -= 8.5 * bump(ax, y, 17, 1, 11.5, 7.5) // the sockets
+  z += 10 * bump(x, y, 0, 6, 5.4, 17) + 11 * bump(x, y, 0, 19, 8, 7.6) + 6.4 * bump(ax, y, 8, 22, 4.4, 4.8) // the nose
+  z += 5 * bump(ax, y, 23, 18, 11, 9) - 2.6 * bump(ax, y, 17.5 + (y - 24) * 0.32, 29, 3, 13) // cheeks, and the fold beside the nose
+  z += 3.4 * bump(ax, y, 15, 9.6, 8, 2.6) - 1.7 * bump(ax, y, 16, 13.4, 9, 1.7) // under the eyes
+  z += 5 * bump(x, y, 0, 38, 17, 8) + 4.4 * bump(x, y, 0, 58, 12, 7) - 2.6 * bump(x, y, 0, 49, 12, 3)
+  z -= 1.0 * bump(x, y, 0, -30 + x * x * 0.004, 26, 1.3) + 0.9 * bump(x, y, 1, -36 + x * x * 0.005, 22, 1.2) + 0.7 * bump(x, y, -1, -24.4 + x * x * 0.004, 17, 1.1) + 1.1 * bump(ax, y, 3.6, -12, 1, 5) // what he has thought
+  for (let i = 0; i < 3; i++) z -= 0.8 * bump(ax, y - (i - 1) * (ax - 30) * 0.34, 34, 1 + (i - 1) * 2.4, 5, 0.8)
+  z += (noise(x * 0.5 + 40, y * 0.5 + 40, 2) - 0.5) * 0.7
+  const red = 0.5 * bump(x, y, 0, 20, 9, 9) + 0.42 * bump(ax, y, 24, 18, 12, 10), n = noise(x * 0.16 + 9, y * 0.16 + 9, 4) * 0.08
+  let c = [0.9 + n, 0.6 - red * 0.2 + n, 0.44 - red * 0.17 + n]
+  const line0 = -36 - 9 * Math.cos(x * 0.075) + (ax > 24 ? (ax - 24) * 1.5 : 0), side = smooth(33, 38, ax) * smooth(18, 4, y)
+  const hair = Math.max(smooth(line0 + 4, line0 - 5, y), side), jaw = smooth(30, 42, y + ax * 0.55 - 6 * bump(x, y, 0, 41, 9, 5)) * 0.9
+  c = mix(c, [0.4, 0.37, 0.36], hair); c = mix(c, [0.5, 0.42, 0.37], jaw); z += hair * (2.6 + 2.2 * noise(x * 0.35, y * 0.14, 6))
+  return [z, ...c]
+}
+function paintHead() {
+  const K = L.K, x0 = -58, y0 = -74, [c, g] = relief(116, 150, K, x0, y0, headAt, { lamp: [0.1, -0.5, 0.84], lampC: [1.3, 1.02, 0.74], sky: [-0.9, -0.05, 0.3], skyC: [0.15, 0.24, 0.42], amb: [0.2, 0.15, 0.14], cast: 0.7 }), r = dice(12)
+  brush(c, g, { n: 1500, long: 4.4 * K, wide: 1.9 * K, angle: (x, y) => Math.atan2(y / K + y0 - 8, x / K + x0) + Math.PI / 2, jitter: 8, alpha: 0.4, seed: 2 })
+  // hair, stroke by stroke: grey, thinning on top, standing off at the sides
+  const strand = (x, y, a, l, w, t) => line(g, [x, y, x + Math.cos(a) * l * 0.5, y + Math.sin(a) * l * 0.5 - 0.6, x + Math.cos(a + 0.3) * l, y + Math.sin(a + 0.3) * l], w, rgb(t))
+  for (let i = 0; i < 420; i++) { const s = r() < 0.5 ? -1 : 1, q = r(), x = s * (34 + q * 10 + r() * 3), y = -34 + r() * 44 - q * 4, up = y < -18; const t = mix([58, 52, 54], [214, 200, 184], r() * (up ? 1 : 0.65)); strand(x, y, s > 0 ? -0.7 + r() * 1.2 : Math.PI + 0.7 - r() * 1.2, 5 + r() * 7, 0.7 + r() * 1.1, t) }
+  for (let i = 0; i < 330; i++) { const x = (r() - 0.5) * 72, y = -62 + 0.011 * x * x + r() * 16 - Math.cos(x * 0.075) * 4; strand(x, y, (x > -10 ? 0.25 : Math.PI - 0.3) + (r() - 0.5) * 0.6 - (y < -56 ? 0.2 : 0), 7 + r() * 10, 0.7 + r() * 1.1, mix([70, 62, 62], [232, 216, 194], r() * r() + 0.12)) }
+  // a short beard
+  for (let i = 0; i < 1050; i++) { const x = (r() - 0.5) * 66, ax = Math.abs(x), y = 26 + r() * 41; if (y + ax * 0.6 < 43 || (x / 33) ** 2 + ((y - 24) / 43) ** 2 > 1.02 || (ax < 11 && y < 48 && y > 40)) continue; strand(x, y, Math.PI / 2 - x * 0.014 + (r() - 0.5) * 0.5, 3 + r() * 3.6, 0.6 + r() * 0.7, mix([74, 58, 52], [220, 206, 188], r() * r() * (y > 52 ? 0.55 : 1) * (x < -14 ? 0.6 : 1))) }
+  return c
+}
+
+function paintBody() { // shirt and waistcoat; the neck at (0, 0)
+  const K = L.K, x0 = -96, y0 = -30, [c, g] = relief(192, 136, K, x0, y0, (x, y) => {
+    const ax = Math.abs(x), neck = ball(x, y, 0, -6, 19, 46, 16), top = 5 + 0.0042 * ax * ax + (ax > 62 ? (ax - 62) * 0.55 : 0), w = 72 + Math.min(8, y * 0.1)
+    if (ax < w && y > top) {
+      let z = 27 * Math.sqrt(Math.max(0, 1 - (ax / w) ** 2.6)) * smooth(top - 4, top + 24, y) + 3; const fold = noise(x * 0.07 + 5, y * 0.03, 8) * 5 + Math.sin(x * 0.13 + y * 0.06) * 0.8; z += fold * 0.6
+      const vest = ax < 50 + y * 0.04 && ax > 11 - (y - 12) * 0.06 && y > 8 + (22 - ax) * 0.9 && ax > (40 - y) * 0.42
+      const collar = y < 27 && ax < 25 && ax > 5 + (y - 6) * 0.2 && y > ax * 0.12 + 1 && y < 28 - ax * 0.3
+      if (collar) return [z + 7, 0.92, 0.86, 0.76]
+      if (vest) return [z + 3.4 + noise(x * 0.4, y * 0.4, 2) * 0.5, 0.27, 0.32, 0.25]
+      if (ax < 5 && y > 22 && y < 84) { const b = (y % 17) - 8; if (x * x + b * b < 7) return [z + 3, 0.6, 0.48, 0.3] }
+      return [z, 0.84, 0.79, 0.7]
+    }
+    if (neck > 0) return [neck - 6, 0.74, 0.47, 0.35]; return null
+  }, { cast: 0.6 })
+  brush(c, g, { n: 1300, long: 9 * K, wide: 3 * K, angle: (x) => Math.PI / 2 + (x / K + x0) * 0.004, jitter: 9, alpha: 0.42, seed: 5 })
+  // the chain of his watch
+  line(g, [-34, 66, -20, 78, -4, 68], 1.6, '#6b4a1c'); line(g, [-34, 65, -20, 77, -4, 67], 0.9, '#f0c870')
+  return c
+}
+
+// brows and moustache, drawn once hair by hair
+function paintHairs() {
+  const K = L.K * 1.5, out = {}; let [c, g] = kept(44 * K, 26 * K); g.setTransform(K, 0, 0, K, 20 * K, 14 * K); let r = dice(31)
+  for (let i = 0; i < 60; i++) { const t = i / 59, x = -12.3 + 24.6 * t, y = -Math.sin(t * Math.PI) * 3.8 + t * t * 3.4, th = 3.6 * (1 - t * 0.55), a = lerp(-0.9, 0.45, t), l = 5.4 + r() * 3.4, dy = (r() - 0.5) * th * 1.5; line(g, [x, y + dy, x + Math.cos(a) * l, y + dy + Math.sin(a) * l], 1 + r() * 0.8, rgb(mix([66, 56, 54], [222, 206, 184], r() * r() * 1.1 + (dy < 0 ? 0.16 : 0)))) }
+  out.brow = c
+  for (const side of ['left', 'right']) { [c, g] = kept(36 * K, 26 * K); g.setTransform(K, 0, 0, K, 4 * K, 4 * K); r = dice(side === 'left' ? 77 : 78); for (let i = 0; i < 120; i++) { const t = r(), x = t * 20 - 0.6, y0 = t * t * 4 + r() * 4, a = lerp(1.45, 0.35, t), l = 6 + (1 - Math.abs(t - 0.45)) * 5 * r() + 1, k = r() * r(); line(g, [x, y0, x + Math.cos(a) * l * 0.6, y0 + Math.sin(a) * l * 0.62 + 0.6, x + Math.cos(a - 0.25) * l, y0 + Math.sin(a - 0.25) * l], 0.9 + r() * 0.9, rgb(mix([92, 74, 64], [242, 226, 202], k + (side === 'left' && x > 6 ? 0 : 0.14)))) } out[side] = c }
+  return out
+}
+
+// What moves, with where it is at rest. Everything eases towards a wish.
+const FACE = { nod: 0, turn: 0, lean: 0, x: 0, y: 0, shoulders: 0, lids: 0.12, squint: 0, gx: 0, gy: 0.35, brow: 0, worry: 0, knit: 0.15, smile: 0, open: 0, chew: 0, glasses: 0, breath: 0 }
+
+const SKIN = [HIS_SKIN.dark, HIS_SKIN.base, HIS_SKIN.lit]
+const SHIRT = [[84, 66, 62], [178, 152, 124], [238, 212, 170]]
+class Father {
+  constructor(made) { this.made = made; this.head = paintHead(); this.body = paintBody(); this.hairs = paintHairs();  this.X = MID; this.Y = L.far - 156 }
+  // f: the face as it is now; draws what lies behind the table
+  behind(g, f) {
+    const K = L.K, up = f.shoulders * 11, X = this.X + f.x * 0.5, neckY = this.Y + 70 + f.y * 0.5
+    g.save(); g.translate(X, neckY - up * 0.75 + f.breath * 0.7); g.scale(1 - f.shoulders * 0.04, 1 + up * 0.006); g.drawImage(this.body, -96, -30, 192, 136); g.restore()
+    this.face(g, f, K)
+  }
+  face(g, f) {
+    const X = this.X + f.x, Y = this.Y + f.y + f.shoulders * 2 + f.breath * 0.4, nod = f.nod, turn = f.turn
+    g.save(); g.translate(X, Y + 40); g.rotate(f.lean * 0.16); g.translate(0, -40)
+    // a shadow of the chin on his chest
+    g.save(); g.beginPath(); g.ellipse(0, 68 + nod * 6, 19, 13, 0, 0, 7); g.fillStyle = 'rgba(20,8,8,.35)'; g.fill(); g.restore()
+    g.save(); g.scale(1 - Math.abs(turn) * 0.03, 1 - nod * 0.045); g.drawImage(this.head, -58, -74 + nod * 7, 116, 150); g.restore()
+    const ox = turn * 5.5, oy = nod * 11.5, sq = 1 - Math.max(0, nod) * 0.13
+    g.translate(ox, oy); g.scale(1, sq)
+    for (const s of [-1, 1]) this.eye(g, f, s)
+    for (const s of [-1, 1]) this.brow(g, f, s)
+    this.mouth(g, f); this.glasses(g, f)
+    g.restore()
+  }
+  eye(g, f, s) {
+    const x = s * 17, y = 1.5, w = 9.6, shut = clamp(f.lids + f.squint * 0.25, 0, 1), top = lerp(-6.3, 3.0, shut) + f.squint, low = lerp(4.6, 3.4, shut) - f.squint * 1.4, wor = f.worry * 1.4
+    const lid = (dy) => { g.moveTo(x - w, y + 0.8 + dy); g.bezierCurveTo(x - w * 0.55, y + top * 1.25 + dy + (s < 0 ? wor : -wor) * 0.7, x + w * 0.55, y + top * 1.25 + dy + (s < 0 ? -wor : wor) * 0.7, x + w, y + 0.8 + dy) }
+    g.save(); g.beginPath(); lid(0); g.bezierCurveTo(x + w * 0.5, y + low * 1.3, x - w * 0.5, y + low * 1.3, x - w, y + 0.8); g.closePath()
+    g.fillStyle = '#d8c7b0'; g.fill(); g.clip()
+    const ix = x + f.gx * 4.4, iy = y - 0.4 + f.gy * 3.4; g.fillStyle = '#1d2a33'; g.beginPath(); g.arc(ix, iy, 5.2, 0, 7); g.fill(); g.fillStyle = '#4f7386'; g.beginPath(); g.arc(ix, iy + 0.5, 4.2, 0, 7); g.fill(); g.fillStyle = '#8fb4bd'; g.beginPath(); g.arc(ix, iy + 1.7, 2.6, 0, 7); g.fill(); g.fillStyle = '#0c0d12'; g.beginPath(); g.arc(ix, iy, 2.3, 0, 7); g.fill(); g.fillStyle = 'rgba(255,240,205,.95)'; g.beginPath(); g.arc(ix + 1.4, iy - 2, 1.15, 0, 7); g.fill()
+    const sh = g.createLinearGradient(0, y + top, 0, y + top + 5); sh.addColorStop(0, 'rgba(50,20,14,.75)'); sh.addColorStop(1, 'rgba(50,20,14,0)'); g.fillStyle = sh; g.fillRect(x - w, y + top - 3, w * 2, 9); g.restore()
+    // the upper lid comes down over it
+    g.fillStyle = rgb(mix([150, 86, 58], [190, 118, 80], 0.5)); g.beginPath(); lid(0); g.bezierCurveTo(x + w * 0.7, y - 9, x - w * 0.7, y - 9, x - w, y + 0.8); g.fill(); g.strokeStyle = 'rgba(56,22,16,.9)'; g.lineWidth = 1.5; g.beginPath(); lid(0); g.stroke(); g.strokeStyle = 'rgba(120,60,42,.55)'; g.lineWidth = 0.9; g.beginPath(); lid(-2.4); g.stroke()
+    g.strokeStyle = 'rgba(255,196,150,.5)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x - w + 1, y + 1.8); g.bezierCurveTo(x - w * 0.5, y + low * 1.3 + 1, x + w * 0.5, y + low * 1.3 + 1, x + w - 1, y + 1.8); g.stroke()
+  }
+  brow(g, f, s) { // a kept picture of hair, turned and lifted
+    const lift = f.brow * -6, inner = lift - f.worry * 6 + f.knit * 4, outer = lift + f.worry * 2.6 - f.knit * 1.2, a = Math.atan2(outer - inner, 24); g.save(); g.translate(s * (18.7 - f.knit * 0.7), -11.5 + (inner + outer) / 2); g.scale(s, 1); g.rotate(a); g.drawImage(this.hairs.brow, -20, -14, 44, 26); g.restore()
+  }
+  mouth(g, f) {
+    const y = 38, open = f.open * 7 + Math.max(0, Math.sin(f.chew)) * 1.8, w = 12 + f.smile * 3
+    // the mouth itself is mostly a shadow under the moustache
+    g.fillStyle = '#35130f'; g.beginPath(); g.moveTo(-w, y + 2 - f.smile * 2.4); g.quadraticCurveTo(0, y + 4, w, y + 2 - f.smile * 2.4); g.quadraticCurveTo(0, y + 5 + open * 1.7, -w, y + 2 - f.smile * 2.4); g.fill()
+    g.fillStyle = '#8a4a3a'; g.beginPath(); g.moveTo(-w * 0.6, y + 4 + open * 0.7); g.quadraticCurveTo(0, y + 5 + open, w * 0.6, y + 4 + open * 0.7); g.quadraticCurveTo(0, y + 8.6 + open, -w * 0.72, y + 4 + open * 0.7); g.fill(); line(g, [-5, y + 7.2 + open * 0.9, 0, y + 8 + open * 0.9, 5, y + 7.2 + open * 0.9], 1, 'rgba(255,190,160,.5)')
+    const sway = Math.sin(f.chew) * 0.8; for (const s of [-1, 1]) { g.save(); g.translate(sway * 0.5, 29.5 - f.open * 1.8); g.scale(s, 1); g.rotate(-f.smile * 0.17); g.drawImage(s < 0 ? this.hairs.left : this.hairs.right, -4, -4, 36, 26); g.restore() }
+  }
+  glasses(g, f) {
+    const d = f.glasses; if (d > 0.98) return; g.save(); g.globalAlpha = 1 - smooth(0.7, 0.98, d); g.translate(0, d * 24)
+    for (const s of [-1, 1]) { const x = s * 17; g.strokeStyle = 'rgba(40,22,10,.8)'; g.lineWidth = 2.6; g.beginPath(); g.ellipse(x, 5, 13.2, 11.8, 0, 0, 7); g.stroke(); g.strokeStyle = '#d9ad5a'; g.lineWidth = 1.5; g.beginPath(); g.ellipse(x, 4.6, 13.2, 11.8, 0, 0, 7); g.stroke(); g.strokeStyle = '#fff0bd'; g.lineWidth = 1.1; g.beginPath(); g.ellipse(x, 4.6, 13.2, 11.8, 0, -2.2, -1.1); g.stroke()
+      g.fillStyle = 'rgba(200,225,240,.07)'; g.beginPath(); g.ellipse(x, 5, 12.4, 11, 0, 0, 7); g.fill(); g.strokeStyle = 'rgba(255,238,200,.38)'; g.lineWidth = 2; g.beginPath(); g.arc(x - 3, 3, 8, 3.5, 4.4); g.stroke(); line(g, [x + s * 13, 2.6, s * 40, -1.4], 1.5, '#a67c37') }
+    line(g, [-4.4, 3, 0, 0.4, 4.4, 3], 1.7, '#d9ad5a'); g.restore()
+  }
+  // an arm: from his shoulder to the hand. h: { x, y, a, pose, z (above the table), size }
+  arm(g, f, side, h) {
+    const X = this.X + f.x * 0.5, sx = X + side * 63, sy = this.Y + 97 - f.shoulders * 10, size = h.size || 1.02, inner = -side, wx = h.x - Math.sin(-h.a) * 0, wy = h.y - h.z
+    const [ex, ey] = elbow(sx, sy, wx, wy, 62, 62, side < 0 ? 1 : -1), low = Math.max(ey, sy + 26)
+    limb(g, sx, sy, 41, ex, low, 32, SHIRT, -1.9)
+    // the forearm, bare from the rolled cuff on
+    limb(g, lerp(ex, wx, 0.12), lerp(low, wy, 0.12), 25, wx, wy, 17, SKIN, -1.7)
+    const r = dice(5 + side); for (let i = 0; i < 9; i++) { const t = 0.4 + r() * 0.5, q = (r() - 0.5) * 15, px = lerp(ex, wx, t), py = lerp(low, wy, t), a = Math.atan2(wy - low, wx - ex); line(g, [px - Math.sin(a) * q, py + Math.cos(a) * q, px - Math.sin(a) * q + Math.cos(a) * 3, py + Math.cos(a) * q + Math.sin(a) * 3 + 0.8], 0.5, 'rgba(70,36,22,.35)') }
+    limb(g, lerp(ex, wx, 0.02), lerp(low, wy, 0.02), 32, lerp(ex, wx, 0.3), lerp(low, wy, 0.3), 27, SHIRT, -1.9); const a = Math.atan2(wy - low, wx - ex), cx = lerp(ex, wx, 0.36), cy = lerp(low, wy, 0.36); line(g, [cx - Math.sin(a) * 13, cy + Math.cos(a) * 13, cx + Math.sin(a) * 13, cy - Math.cos(a) * 13], 6.5, rgb(SHIRT[1])); line(g, [cx - Math.sin(a) * 3, cy + Math.cos(a) * 3, cx + Math.sin(a) * 12, cy - Math.cos(a) * 12], 4, rgb(SHIRT[2], 0.75)); line(g, [cx + Math.cos(a) * 4 - Math.sin(a) * 13, cy + Math.sin(a) * 4 + Math.cos(a) * 13, cx + Math.cos(a) * 4 + Math.sin(a) * 13, cy + Math.sin(a) * 4 - Math.cos(a) * 13], 1.2, 'rgba(60,34,26,.6)')
+    if (h.z >= 0) { g.fillStyle = `rgba(16,8,14,${0.42 / (1 + h.z * 0.05)})`; g.beginPath(); g.ellipse(h.x + 3 + h.z * 0.1, h.y + 24, 20 + h.z * 0.2, 17, 0, 0, 7); g.fill() }
+    keptHand(this.made, side, g, wx, wy, h.a, size, h.pose, inner, HIS_SKIN)
+  }
+}
+
+
+return {paintHead, paintBody, FACE, Father, glow, kept}
+})()
+M['house.js'] = (() => {
+const { L, MID, W } = M['layout.js']
+const { brush, dice, glow, kept, limb, line, mix, noise, relief, rgb } = M['paint.js']
+const { clamp, lerp, smooth } = M['snow.js']
+// The house in the rain, seen from the street: a workshop full of clocks, and under it a lit kitchen window. And her face, as the glass shows it.
+
+
+
+
+const TAU = Math.PI * 2
+const bump = (x, y, cx, cy, rx, ry) => Math.exp(-(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2))
+const KITCHEN = { x: 92, y: 424, w: 228, h: 128 }
+
+class House {
+  constructor() {
+    const K = L.K, H = L.H, [c, g] = kept(W * K, H * K); g.scale(K, K); this.street = c; this.dy = Math.round((H - 839) * 0.5); const D = this.dy
+    const sky = g.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, '#0d1626'); sky.addColorStop(0.4, '#1a2a44'); sky.addColorStop(1, '#0a0f1b'); g.fillStyle = sky; g.fillRect(0, 0, W, H); g.save(); g.translate(0, D)
+    // neighbours, and the house
+    for (const [x, y, w] of [[-30, 250, 92], [352, 214, 110]]) { g.fillStyle = '#111b2d'; g.fillRect(x, y, w, 700); g.beginPath(); g.moveTo(x - 8, y); g.lineTo(x + w / 2, y - 62); g.lineTo(x + w + 8, y); g.fill() }
+    const wall = g.createLinearGradient(0, 130, 0, 760); wall.addColorStop(0, '#26304a'); wall.addColorStop(0.5, '#2f3750'); wall.addColorStop(1, '#1a2036'); g.fillStyle = wall; g.fillRect(48, 178, 316, 580)
+    const r = dice(3); for (let i = 0; i < 420; i++) { const x = 50 + r() * 304, y = 184 + r() * 560; g.fillStyle = r() > 0.5 ? 'rgba(120,136,172,.09)' : 'rgba(8,10,24,.16)'; g.fillRect(x, y, 10 + r() * 14, 6) }
+    g.fillStyle = '#141b2e'; g.beginPath(); g.moveTo(26, 186); g.lineTo(MID, 62); g.lineTo(386, 186); g.fill(); g.strokeStyle = 'rgba(120,150,200,.35)'; g.lineWidth = 2; g.beginPath(); g.moveTo(26, 186); g.lineTo(MID, 62); g.lineTo(386, 186); g.stroke(); g.fillStyle = '#101626'; g.fillRect(290, 74, 26, 60)
+    // the workshop: a wide window, and clocks on every hook
+    const wx = 84, wy = 214, ww = 244, wh = 132; g.fillStyle = '#0d101c'; g.fillRect(wx - 7, wy - 7, ww + 14, wh + 14); const dim = g.createLinearGradient(0, wy, 0, wy + wh); dim.addColorStop(0, '#2a2838'); dim.addColorStop(1, '#4a3a34'); g.fillStyle = dim; g.fillRect(wx, wy, ww, wh)
+    this.clocks = []; const put = (x, y, q, kind) => { g.fillStyle = kind ? '#2c1a14' : '#1a1518'; if (kind === 1) { g.beginPath(); g.moveTo(x - q * 1.2, y - q); g.lineTo(x, y - q * 2); g.lineTo(x + q * 1.2, y - q); g.lineTo(x + q * 1.2, y + q * 2.4); g.lineTo(x - q * 1.2, y + q * 2.4); g.fill() } else if (kind === 2) { g.beginPath(); g.roundRect(x - q * 1.35, y - q * 1.3, q * 2.7, q * 3, 3); g.fill() } else { g.beginPath(); g.arc(x, y, q * 1.28, 0, TAU); g.fill() } g.fillStyle = '#c0ab84'; g.beginPath(); g.arc(x, y, q, 0, TAU); g.fill(); g.fillStyle = '#dccba4'; g.beginPath(); g.arc(x - q * 0.1, y - q * 0.12, q * 0.82, 0, TAU); g.fill(); this.clocks.push([x, y, q]) }
+    for (const [x, y, q, k] of [[104, 240, 12, 0], [136, 236, 9, 1], [166, 246, 15, 2], [200, 234, 8, 0], [226, 248, 13, 1], [258, 236, 10, 0], [284, 250, 14, 2], [313, 238, 8, 0], [106, 288, 10, 1], [136, 292, 14, 0], [170, 300, 9, 2], [198, 286, 13, 0], [232, 298, 10, 1], [262, 290, 12, 0], [296, 300, 10, 1]]) put(x, y, q, k)
+    g.fillStyle = 'rgba(16,12,18,.55)'; g.fillRect(wx, wy + wh - 13, ww, 13); g.fillStyle = '#0d101c'; for (const x of [wx + ww / 3 - 2, wx + (2 * ww) / 3 - 2]) g.fillRect(x, wy, 4, wh); g.fillStyle = 'rgba(150,180,230,.35)'; g.fillRect(wx - 11, wy + wh + 7, ww + 22, 3)
+    // the street in the wet, and the light that falls on it
+    const q = KITCHEN; g.fillStyle = '#0a0e19'; g.fillRect(0, 742, W, 200); const pool = g.createLinearGradient(0, 742, 0, 850); pool.addColorStop(0, 'rgba(255,176,92,.3)'); pool.addColorStop(1, 'rgba(255,176,92,0)'); g.fillStyle = pool; g.beginPath(); g.moveTo(q.x - 6, 742); g.lineTo(q.x + q.w + 6, 742); g.lineTo(q.x + q.w + 50, 870); g.lineTo(q.x - 50, 870); g.fill()
+    glow(g, q.x + q.w / 2, q.y + q.h / 2, 215, [255, 168, 84], 0.42); g.restore()
+    brush(c, g, { n: 2600, long: 8 * K, wide: 3 * K, angle: (x, y) => noise(x * 0.004, y * 0.004, 5) * 4, jitter: 7, alpha: 0.35, seed: 4 })
+    this.inside = this.kitchen(K)
+  }
+  kitchen(K) { // two people at a long table, and a third chair
+    const q = KITCHEN, Z = 1.75, [c, g] = kept(q.w * K * Z, q.h * K * Z); g.scale(K * Z, K * Z)
+    const bg = g.createRadialGradient(114, 34, 6, 114, 60, 150); bg.addColorStop(0, '#ffd894'); bg.addColorStop(0.3, '#d98c46'); bg.addColorStop(1, '#5a2e20'); g.fillStyle = bg; g.fillRect(0, 0, q.w, q.h)
+    for (let x = 4; x < q.w; x += 15) { g.fillStyle = 'rgba(70,28,14,.14)'; g.fillRect(x, 0, 1.2, q.h) } g.fillStyle = 'rgba(48,22,16,.6)'; g.fillRect(200, 0, 6, 62); g.fillStyle = '#3c2019'; g.fillRect(190, 60, 38, 60)
+    // the third chair, on the far side in the middle
+    const dark = '#43201a'; line(g, [104, 50, 103, 88], 3.4, dark); line(g, [125, 50, 126, 88], 3.4, dark); line(g, [103, 53, 114, 50, 126, 53], 4.6, dark); line(g, [104, 63, 125, 63], 2.6, dark); line(g, [104, 72, 125, 72], 2.6, dark)
+    // the lamp
+    g.fillStyle = '#2f4a44'; g.fillRect(113.4, 0, 1.4, 14); g.beginPath(); g.moveTo(111, 12); g.quadraticCurveTo(97, 17, 95, 25); g.lineTo(133, 25); g.quadraticCurveTo(131, 17, 117, 12); g.fill(); g.fillStyle = '#fff3cf'; g.beginPath(); g.ellipse(114, 25.4, 18, 2.4, 0, 0, TAU); g.fill()
+    // two people
+    const person = (x, s, coat, hair, shirt) => { limb(g, x - s * 2, 74, 27, x + s * 1, 100, 30, [mix(coat, [20, 8, 8], 0.5), coat, mix(coat, [255, 200, 130], 0.4)], s > 0 ? -0.7 : -2.4); g.fillStyle = rgb([205, 138, 94]); g.beginPath(); g.ellipse(x + s * 3, 49, 9.4, 11.4, s * 0.12, 0, TAU); g.fill(); g.beginPath(); g.ellipse(x + s * 12, 51, 2.6, 2.2, 0, 0, TAU); g.fill(); hair(); limb(g, x + s * 4, 70, 11, x + s * 14, 85, 8.6, [mix(shirt, [20, 8, 8], 0.5), shirt, mix(shirt, [255, 220, 160], 0.5)], -1.6); limb(g, x + s * 14, 85, 8, x + s * 28, 84, 5.6, [mix(shirt, [20, 8, 8], 0.5), shirt, mix(shirt, [255, 220, 160], 0.5)], -1.6); g.fillStyle = rgb([222, 156, 108]); g.beginPath(); g.ellipse(x + s * 31, 84.4, 4.4, 2.8, 0, 0, TAU); g.fill() }
+    person(30, 1, [62, 66, 50], () => { g.fillStyle = '#8f8478'; g.beginPath(); g.ellipse(28, 42, 9.6, 6, -0.3, 0, TAU); g.fill(); g.beginPath(); g.ellipse(25, 49, 5, 8, 0, 0, TAU); g.fill(); g.fillStyle = '#b7a894'; g.beginPath(); g.ellipse(38, 56, 6, 4, 0.2, 0, TAU); g.fill(); g.strokeStyle = '#ffe2a0'; g.lineWidth = 1; g.beginPath(); g.arc(39, 47.6, 3, 0, TAU); g.stroke() }, [196, 176, 146])
+    person(198, -1, [50, 62, 96], () => { g.fillStyle = '#3a1c18'; g.beginPath(); g.ellipse(200, 43, 10.6, 8.6, 0.2, 0, TAU); g.fill(); g.beginPath(); g.ellipse(205, 54, 6.6, 13, 0.1, 0, TAU); g.fill() }, [62, 78, 118])
+    // the long table; on it something white
+    g.fillStyle = '#4a2415'; g.fillRect(44, 96, 5, 32); g.fillRect(180, 96, 5, 32); g.fillStyle = '#8a4c26'; g.fillRect(36, 87, 157, 8); g.fillStyle = '#c67c3e'; g.fillRect(36, 87, 157, 2)
+    g.fillStyle = '#d5dcea'; g.beginPath(); g.moveTo(62, 87.6); for (let x = 62; x <= 166; x += 4) g.lineTo(x, 87.4 - 5.2 * smooth(62, 74, x) * (1 - smooth(154, 166, x)) * (0.75 + 0.5 * noise(x * 0.08, 3))); g.lineTo(166, 87.6); g.fill(); g.fillStyle = 'rgba(255,240,210,.8)'; g.beginPath(); g.ellipse(114, 83.6, 32, 1.2, 0, 0, TAU); g.fill()
+    glow(g, 114, 40, 90, [255, 226, 160], 0.4); brush(c, g, { n: 700, long: 5 * K * Z, wide: 1.6 * K * Z, angle: (x, y) => noise(x * 0.01, y * 0.01, 2) * 5, jitter: 8, alpha: 0.35, seed: 6 }); return c
+  }
+  // near: 0 the whole house, 1 the kitchen window fills the picture, 2 through it
+  draw(g, app, t) {
+    const q = KITCHEN, D = this.dy, near = app.near || 0, z = Math.exp(near * 0.58), fx = q.x + q.w / 2, fy = q.y + q.h / 2 + D, tx = lerp(fx, MID, clamp(near, 0, 1)), ty = lerp(fy, L.H * 0.47, clamp(near, 0, 1))
+    g.save(); g.translate(tx, ty); g.scale(z, z); g.translate(-fx, -fy); g.drawImage(this.street, 0, 0, W, L.H)
+    g.save(); g.translate(0, D); g.lineCap = 'round'; for (const [i, [x, y, r]] of this.clocks.entries()) { const a = (t * 0.02 + i * 2.1) % TAU, b = Math.floor(t * 1 + i * 0.37) * (TAU / 60) + i; g.strokeStyle = '#2a1c18'; g.lineWidth = 1.3; g.beginPath(); g.moveTo(x + Math.cos(b) * r * 0.75, y + Math.sin(b) * r * 0.75); g.lineTo(x, y); g.lineTo(x + Math.cos(a) * r * 0.5, y + Math.sin(a) * r * 0.5); g.stroke() }
+    const beat = app.near ? 0 : 0.5 + 0.5 * Math.sin(t * 2.4); g.fillStyle = '#1a1420'; g.fillRect(q.x - 7, q.y - 7, q.w + 14, q.h + 14); g.drawImage(this.inside, q.x, q.y, q.w, q.h); if (beat) { g.globalCompositeOperation = 'screen'; glow(g, fx, fy - D, 190, [255, 180, 96], 0.2 * beat); g.globalCompositeOperation = 'source-over' }
+    g.fillStyle = '#1a1420'; g.fillRect(q.x - 11, q.y + q.h + 6, q.w + 22, 6); g.fillStyle = 'rgba(255,196,120,.5)'; g.fillRect(q.x - 11, q.y + q.h + 6, q.w + 22, 1.4); if (near < 1.02) { g.globalAlpha = 1 - clamp(near, 0, 1); g.fillStyle = '#1a1420'; for (const k of [1, 2]) g.fillRect(q.x + (q.w * k) / 3 - 1.6, q.y, 3.2, q.h); g.globalAlpha = 1 } g.restore()
+    g.restore()
+    // rain
+    g.lineCap = 'round'; for (let i = 0; i < 70; i++) { const d = 0.5 + ((i * 0.37) % 1) * 0.8, y = ((t * 620 * d + i * 97) % (L.H + 80)) - 40, x = ((i * 61.7 - y * 0.06) % (W + 20) + W + 20) % (W + 20) - 10; g.strokeStyle = `rgba(170,200,240,${0.1 + d * 0.14})`; g.lineWidth = 0.7 + d * 0.6; g.beginPath(); g.moveTo(x, y); g.lineTo(x - 1.6, y + 22 * d); g.stroke() }
+    if (near < 0.5 && !app.wordless) { const a = 1 - near * 2; g.textAlign = 'center'; g.fillStyle = rgb([238, 226, 200], 0.92 * a); g.font = "25px Georgia, 'Noto Serif', 'Times New Roman', serif"; g.fillText('Pass the Salt', MID, 40 + D * 0.4) }
+  }
+}
+
+// Lyra, as the dark window shows her: painted once, in blue
+function paintHer() {
+  const K = L.K * 1.3, x0 = -45, y0 = -52
+  const [c, g] = relief(90, 120, K, x0, y0, (x, y) => {
+    const ax = Math.abs(x), hy = y + 10; const cap = (x / 34) ** 2 + (hy / 38) ** 2, hang = ax < 35 - Math.max(0, y - 20) * 0.16 && ax > 17 && y > -8 && y < 42 + noise(x * 0.4, 2) * 6
+    const face = (ax / (24.5 - Math.max(0, y - 6) * 0.12)) ** 2.1 + (y / 34.5) ** 2, line0 = -23 + 0.03 * (x - 7) ** 2 * (x < 7 ? 0.8 : 1.4)
+    if (face < 1 && y > line0 && !(hang && ax > 21.5)) {
+      let z = 24 * Math.sqrt(1 - face); z += 3 * bump(ax, y, 10.5, -7, 9, 3) - 4 * bump(ax, y, 10.8, 1, 7, 4.4) + 6 * bump(x, y, 0, 5, 3, 9) + 7 * bump(x, y, 0, 11, 4.4, 3.8) + 3 * bump(ax, y, 14, 11, 7, 6) + 2.6 * bump(x, y, 0, 20.5, 7, 3.6) - 1.6 * bump(x, y, 0, 20.4, 7.4, 0.9) + 2 * bump(x, y, 0, 29, 6, 4)
+      const lip = bump(x, y, 0, 20.4, 6.6, 2.6); return [z, 0.86 - lip * 0.1, 0.72 - lip * 0.34, 0.68 - lip * 0.22]
+    }
+    if (cap < 1 || hang) return [24 * Math.sqrt(Math.max(0, 1 - (x / 37) ** 2 - (y < -10 ? ((y + 10) / 40) ** 2 : 0))) + 5 + 2.2 * noise(x * 0.5 + y * 0.1, y * 0.05, 3), 0.2, 0.17, 0.2]
+    if (ax < 11 && y > 24 && y < 50) return [4 + Math.sqrt(121 - x * x) * 0.5, 0.7, 0.56, 0.54]
+    if (y > 41 + ax * 0.16 && ax < 44) return [8 * Math.sqrt(1 - (ax / 45) ** 2) + noise(x * 0.2, y * 0.2, 4), 0.32, 0.4, 0.62]
+    return null
+  }, { lampC: [0.86, 0.94, 1.05], skyC: [0.4, 0.62, 1.05], amb: [0.2, 0.26, 0.4] })
+  for (const s of [-1, 1]) { const x = s * 10.8; g.save(); g.beginPath(); g.ellipse(x, 1, 6, 3.5, s * 0.06, 0, TAU); g.fillStyle = '#c9dbe8'; g.fill(); g.clip(); g.fillStyle = '#26344c'; g.beginPath(); g.arc(x + 0.4, 0.8, 3.3, 0, TAU); g.fill(); g.fillStyle = '#0a1020'; g.beginPath(); g.arc(x + 0.4, 0.8, 1.6, 0, TAU); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(x + 1.4, -0.4, 0.8, 0, TAU); g.fill(); g.restore(); line(g, [x - s * -6.4, 0.6, x, -4.4, x + s * -6, 1.4].map((v, i) => (i === 0 ? x + s * 6.8 : i === 4 ? x - s * 6 : v)), 1.5, '#141828'); line(g, [x - s * 6, -7 + (s > 0 ? -1.4 : 0.8), x + s * 1, -10.4 - (s > 0 ? 2 : 0), x + s * 8, -7.6 - (s > 0 ? 1.4 : 0)], 1.9, '#232338') }
+  line(g, [-5.6, 20.4, 0, 21.4, 6.6, 19.2], 1.1, 'rgba(40,20,44,.8)')
+  const r = dice(8)
+  brush(c, g, { n: 900, long: 5 * K, wide: 2 * K, angle: (X, Y) => { const x = X / K + x0, y = Y / K + y0; return y > -6 || Math.abs(x) > 24 ? 1.5 + x * 0.004 : Math.atan2(y + 60, (x - 7) * 1.6) }, jitter: 9, alpha: 0.4, seed: 4 })
+  // hair, falling from the parting to both sides
+  for (let i = 0; i < 260; i++) { const s = r() < 0.6 ? -1 : 1, t = 0.18 + r() * 0.82, reach = s < 0 ? 41 : 28, x = 7 + s * t * reach, y = -47 + t * t * 22 + r() * 4, end = 8 + t * 30 + r() * 14, k = r() * r(); g.strokeStyle = rgb(mix([22, 22, 40], [128, 150, 196], k), 0.7); g.lineWidth = 0.5 + r() * 0.9; g.beginPath(); g.moveTo(7 + s * r() * 4, -47 + r() * 3); g.bezierCurveTo(7 + s * t * reach * 0.7, -49 + t * 4, x + s * 1, y + 8, x + s * (t > 0.7 ? 1 : 3 + (1 - t) * 6), t > 0.72 ? y + end : -20 + t * 26); g.stroke() }
+  return c
+}
+
+return {KITCHEN, House, paintHer}
+})()
+M['room.js'] = (() => {
+const { TABLE } = M['constants.js']
+const { L, MID, W, Xat, Yat, scaleAt } = M['layout.js']
+const { brush, dice, glow, kept, line, mix, noise, rgb } = M['paint.js']
+// The kitchen, painted once: wall, window, stove, the third chair, the bare table.
+
+
+
+
+const PANE = { x: 14, y: 78, w: 86, h: 150 } // the window
+
+function paintRoom() {
+  const K = L.K, H = L.H, [c, g] = kept(W * K, H * K); g.scale(K, K); const r = dice(5)
+  // wall and floor
+  const wall = g.createLinearGradient(0, 0, 0, L.far + 60); wall.addColorStop(0, '#1c1512'); wall.addColorStop(0.45, '#32241b'); wall.addColorStop(1, '#241a16'); g.fillStyle = wall; g.fillRect(0, 0, W, H)
+  const floor = g.createLinearGradient(0, L.far - 40, 0, H); floor.addColorStop(0, '#1b1416'); floor.addColorStop(0.4, '#17131a'); floor.addColorStop(1, '#0d0c14'); g.fillStyle = floor; g.fillRect(0, L.far - 34, W, H)
+  g.fillStyle = 'rgba(12,8,8,.5)'; g.fillRect(0, L.far - 40, W, 7)
+  glow(g, MID, 92, 250, [255, 170, 86], 0.5, 0.45)
+  // boards along the wall
+  for (let y = 236; y < L.far - 40; y += 200) { g.fillStyle = 'rgba(10,6,5,.35)'; g.fillRect(0, y, W, 2) }
+  for (let x = 6; x < W; x += 27) { g.fillStyle = 'rgba(12,7,6,.28)'; g.fillRect(x, 238, 1.6, L.far - 278) }
+  // the window
+  const P = PANE; g.fillStyle = '#120d0c'; g.fillRect(P.x - 9, P.y - 9, P.w + 18, P.h + 20)
+  const night = g.createLinearGradient(P.x, P.y, P.x + 20, P.y + P.h); night.addColorStop(0, '#1d3354'); night.addColorStop(0.5, '#2c4d78'); night.addColorStop(1, '#16263f'); g.fillStyle = night; g.fillRect(P.x, P.y, P.w, P.h)
+  g.save(); g.beginPath(); g.rect(P.x, P.y, P.w, P.h); g.clip()
+  g.fillStyle = 'rgba(12,20,36,.75)'; g.beginPath(); g.moveTo(P.x, P.y + 112); for (const [x, y] of [[12, 104], [24, 112], [30, 88], [42, 78], [54, 88], [56, 104], [72, 98], [90, 110]]) g.lineTo(P.x + x, P.y + y); g.lineTo(P.x + 90, P.y + P.h); g.lineTo(P.x, P.y + P.h); g.fill()
+  g.fillStyle = 'rgba(255,196,120,.55)'; g.fillRect(P.x + 38, P.y + 100, 4, 6); g.fillRect(P.x + 72, P.y + 118, 3, 5)
+  glow(g, P.x + 60, P.y + 30, 60, [130, 170, 220], 0.35); g.restore()
+  g.restore()
+  g.fillStyle = '#3a2a20'; g.fillRect(P.x - 7, P.y - 7, P.w + 14, 7); g.fillRect(P.x - 7, P.y, 7, P.h); g.fillRect(P.x + P.w, P.y, 7, P.h); g.fillStyle = '#4d3828'; g.fillRect(P.x - 11, P.y + P.h, P.w + 22, 9)
+  g.fillStyle = 'rgba(255,190,120,.25)'; g.fillRect(P.x + P.w + 5, P.y, 2, P.h); g.fillRect(P.x - 11, P.y + P.h, P.w + 22, 1.5)
+  // the stove, with its pipe
+  const sx = 330, sy = 196; g.fillStyle = '#151217'; g.fillRect(372, 0, 15, sy); g.fillStyle = 'rgba(255,170,100,.16)'; g.fillRect(373, 0, 3, sy); g.fillStyle = '#17131a'; g.fillRect(369, 60, 21, 6)
+  const iron = g.createLinearGradient(sx, 0, W, 0); iron.addColorStop(0, '#3b2c28'); iron.addColorStop(0.25, '#231c20'); iron.addColorStop(1, '#141118'); g.fillStyle = iron; g.fillRect(sx, sy, W - sx, L.far - 40 - sy + 6); g.fillStyle = '#4c3930'; g.fillRect(sx - 5, sy - 6, W, 7)
+  g.fillStyle = '#0c090b'; g.fillRect(sx + 18, sy + 18, 48, 34); g.fillStyle = '#ff9a3c'; for (let i = 0; i < 5; i++) g.fillRect(sx + 23 + i * 8.4, sy + 24, 4, 22); glow(g, sx + 42, sy + 36, 46, [255, 130, 50], 0.45)
+  g.fillStyle = '#2a2228'; g.beginPath(); g.ellipse(sx + 34, sy - 8, 21, 5, 0, 0, 7); g.fill(); g.fillRect(sx + 13, sy - 28, 42, 20); g.fillStyle = 'rgba(255,190,120,.35)'; g.fillRect(sx + 14, sy - 27, 4, 18); g.fillStyle = '#3a2f33'; g.beginPath(); g.ellipse(sx + 34, sy - 28, 21, 4.5, 0, 0, 7); g.fill()
+  // a door that stands open to the dark workshop would be too much; two hooks with a cloth are enough
+  brush(c, g, { n: 2600, long: 9 * K, wide: 3.4 * K, angle: (x, y) => noise(x * 0.004, y * 0.004, 3) * 5, jitter: 7, alpha: 0.4, seed: 3, box: [0, 0, W * K, (L.far - 34) * K] })
+  table(g, c, r); chair(g)
+  brush(c, g, { n: 900, long: 10 * K, wide: 3 * K, angle: 1.3, jitter: 6, alpha: 0.35, seed: 9, box: [Xat(TABLE.half + 2, 100) * K, (L.far - 30) * K, 90 * K, 330 * K] })
+  return [c, g]
+}
+
+function table(g, c, r) {
+  const K = L.K, hw = TABLE.half, y1 = TABLE.len, edge = () => { g.beginPath(); g.moveTo(Xat(-hw, 0) - 6, L.H + 2); g.lineTo(Xat(-hw, 0), Yat(0)); g.lineTo(Xat(-hw, y1), Yat(y1)); g.lineTo(Xat(hw, y1), Yat(y1)); g.lineTo(Xat(hw, 0), Yat(0)); g.lineTo(Xat(hw, 0) + 6, L.H + 2); g.closePath() }
+  // its shadow on the floor and the edge that is seen
+  g.save(); g.fillStyle = 'rgba(0,0,0,.45)'; g.translate(0, 14); edge(); g.fill(); g.restore()
+  g.save(); edge(); g.clip()
+  const [wc, wg] = kept(W * K, (L.H - L.far + 6) * K); wg.scale(K, K); wg.translate(0, -L.far + 4)
+  const light = wg.createLinearGradient(0, L.far, 0, L.H); light.addColorStop(0, '#8d5a31'); light.addColorStop(0.28, '#8a5630'); light.addColorStop(0.55, '#5f3b26'); light.addColorStop(1, '#33232a'); wg.fillStyle = light; wg.fillRect(0, L.far - 6, W, L.H)
+  // boards going away, with their grain
+  const n = 7; for (let b = 0; b < n; b++) {
+    const x0 = -hw + (2 * hw * b) / n, x1 = x0 + (2 * hw) / n, t = r(); wg.beginPath(); wg.moveTo(Xat(x0, -8), L.H + 20); wg.lineTo(Xat(x0, y1), Yat(y1)); wg.lineTo(Xat(x1, y1), Yat(y1)); wg.lineTo(Xat(x1, -8), L.H + 20); wg.fillStyle = t > 0.5 ? `rgba(255,190,120,${(t - 0.5) * 0.16})` : `rgba(20,8,6,${(0.5 - t) * 0.42})`; wg.fill()
+    for (let i = 0; i < 26; i++) {
+      const gx = x0 + r() * (x1 - x0), w = 0.4 + r() * 1.5, a = 0.05 + r() * 0.16, from = r() * 90, to = from + 20 + r() * 90, sway = (r() - 0.5) * 1.4
+      wg.strokeStyle = r() > 0.35 ? `rgba(28,12,6,${a})` : `rgba(255,200,130,${a * 0.6})`; wg.lineWidth = w; wg.beginPath(); for (let q = 0; q <= 8; q++) { const y = Math.min(y1, from + ((to - from) * q) / 8), x = gx + Math.sin(q * 0.8 + b) * sway * 0.4; if (q) wg.lineTo(Xat(x, y), Yat(y)); else wg.moveTo(Xat(x, y), Yat(y)) } wg.stroke()
+    }
+    if (r() > 0.35) { const kx = x0 + (x1 - x0) * (0.3 + r() * 0.4), ky = 12 + r() * 110, s = scaleAt(ky); for (let q = 4; q > 0; q--) { wg.strokeStyle = 'rgba(26,10,5,.3)'; wg.lineWidth = 1; wg.beginPath(); wg.ellipse(Xat(kx, ky), Yat(ky), q * 0.42 * s, q * 0.8 * s, 0, 0, 7); wg.stroke() } }
+    wg.strokeStyle = 'rgba(14,6,4,.75)'; wg.lineWidth = 1.5; wg.beginPath(); wg.moveTo(Xat(x0, -8), L.H + 20); wg.lineTo(Xat(x0, y1), Yat(y1)); wg.stroke(); wg.strokeStyle = 'rgba(255,190,120,.12)'; wg.lineWidth = 1; wg.beginPath(); wg.moveTo(Xat(x0, -8) + 1.6, L.H + 20); wg.lineTo(Xat(x0, y1) + 1.1, Yat(y1)); wg.stroke()
+  }
+  glow(wg, MID, Yat(98), 190, [255, 176, 92], 0.5, 0.42); glow(wg, MID, Yat(112), 90, [255, 205, 140], 0.3)
+  const dusk = wg.createLinearGradient(0, L.H, 0, L.H - 260); dusk.addColorStop(0, 'rgba(22,28,60,.5)'); dusk.addColorStop(1, 'rgba(22,28,60,0)'); wg.fillStyle = dusk; wg.fillRect(0, L.far, W, L.H)
+  brush(wc, wg, { n: 1500, long: 12 * K, wide: 2.2 * K, angle: (x) => Math.PI / 2 + ((x / K - MID) / 206) * -0.25, jitter: 7, alpha: 0.3, seed: 8 })
+  g.drawImage(wc, 0, L.far - 4, W, L.H - L.far + 6)
+  g.restore()
+  // a lit far edge, and the sides
+  g.strokeStyle = 'rgba(255,205,140,.5)'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(Xat(-hw, y1), Yat(y1)); g.lineTo(Xat(hw, y1), Yat(y1)); g.stroke()
+  for (const s of [-1, 1]) { g.strokeStyle = 'rgba(20,9,6,.9)'; g.lineWidth = 5; g.beginPath(); g.moveTo(Xat(s * hw, 0) + s * 2.5, Yat(0)); g.lineTo(Xat(s * hw, y1) + s * 2, Yat(y1)); g.stroke(); g.strokeStyle = 'rgba(255,190,120,.3)'; g.lineWidth = 1; g.beginPath(); g.moveTo(Xat(s * hw, 0), Yat(0)); g.lineTo(Xat(s * hw, y1), Yat(y1)); g.stroke() }
+}
+
+// the third chair, at the side of the table, with nobody on it
+function chair(g) {
+  const X = Xat(TABLE.half, 74) + 6, Y = Yat(74), d = [30, 17, 13], b = [84, 52, 34], l = [170, 112, 68]
+  // the seat, half under the table
+  g.fillStyle = 'rgba(0,0,0,.4)'; g.beginPath(); g.ellipse(X + 26, Y + 46, 46, 22, 0, 0, 7); g.fill()
+  g.fillStyle = rgb(mix(d, b, 0.55)); g.beginPath(); g.moveTo(X - 2, Y - 18); g.lineTo(X + 34, Y - 26); g.lineTo(X + 38, Y + 22); g.lineTo(X - 2, Y + 34); g.fill(); g.fillStyle = rgb(l, 0.35); g.beginPath(); g.moveTo(X - 2, Y - 18); g.lineTo(X + 34, Y - 26); g.lineTo(X + 34, Y - 22); g.lineTo(X - 2, Y - 13); g.fill()
+  // its back: two posts and three rungs
+  const top = Y - 92; for (const [x, y, s] of [[X + 24, Y - 28, 1], [X + 37, Y + 20, 1.2]]) { line(g, [x, y + 6, x + 9 * s, top + (y - Y) * 1.05 + 30 - 30], 7 * s, rgb(d)); line(g, [x - 1, y + 4, x + 9 * s - 1, top + (y - Y) * 1.05], 3.4 * s, rgb(b)); line(g, [x - 2, y - 4, x + 9 * s - 2.4, top + (y - Y) * 1.05 + 2], 1, rgb(l, 0.8)) }
+  for (const q of [0.12, 0.42, 0.7]) { const x0 = X + 24 + 9 * (1 - q), y0 = Y - 28 - (92 + 28 * 0.05) * (1 - q), x1 = X + 37 + 11 * (1 - q), y1 = Y + 20 - (92 - 1) * (1 - q); line(g, [x0, y0, (x0 + x1) / 2 + 3, (y0 + y1) / 2, x1, y1], q < 0.2 ? 11 : 7, rgb(d)); line(g, [x0 - 1, y0 - 1.5, (x0 + x1) / 2 + 2, (y0 + y1) / 2 - 1.5, x1 - 1, y1 - 1.5], q < 0.2 ? 6 : 3.4, rgb(b)); line(g, [x0 - 1, y0 - 4, (x0 + x1) / 2 + 2, (y0 + y1) / 2 - 4, x1 - 1, y1 - 4], 1.1, rgb(l, 0.7)) }
+}
+
+// the lamp over the table, drawn over her father's hair when he sits up
+function paintLamp() {
+  const K = L.K, [c, g] = kept(190 * K, 84 * K); g.scale(K, K); g.translate(95, 0)
+  g.fillStyle = '#0d0a0a'; g.fillRect(-1.2, 0, 2.4, 26)
+  const q = g.createLinearGradient(-60, 0, 60, 0); q.addColorStop(0, '#1d2a2a'); q.addColorStop(0.3, '#3f5a52'); q.addColorStop(0.42, '#6d8d7c'); q.addColorStop(0.6, '#36504a'); q.addColorStop(1, '#141d1f')
+  g.fillStyle = q; g.beginPath(); g.moveTo(-9, 24); g.bezierCurveTo(-14, 36, -56, 38, -62, 58); g.quadraticCurveTo(0, 71, 62, 58); g.bezierCurveTo(56, 38, 14, 36, 9, 24); g.closePath(); g.fill()
+  g.fillStyle = '#ffdf9a'; g.beginPath(); g.ellipse(0, 59.5, 58, 5.6, 0, 0, 7); g.fill(); g.fillStyle = '#fff6d8'; g.beginPath(); g.ellipse(0, 60.5, 30, 4, 0, 0, 7); g.fill(); g.beginPath(); g.arc(0, 62, 8, 0, 7); g.fill()
+  g.strokeStyle = 'rgba(20,28,26,.8)'; g.lineWidth = 1.4; g.beginPath(); g.moveTo(-62, 58); g.quadraticCurveTo(0, 71, 62, 58); g.stroke(); g.fillStyle = '#4b3a22'; g.beginPath(); g.ellipse(0, 24, 9, 4, 0, 0, 7); g.fill()
+  return c
+}
+function paintGlow() { const [c, g] = kept(206, 230); glow(g, 103, 34, 100, [255, 190, 104], 0.5, 0.35); return c }
+
+return {PANE, paintRoom, paintLamp, paintGlow}
+})()
+M['snowdraw.js'] = (() => {
+const { GRID, TABLE } = M['constants.js']
+const { CX, CY, X0, clamp, nodeX, nodeY, noise, smooth } = M['snow.js']
+const { L, MID, W, Xat, Yat, scaleAt, } = M['layout.js']
+const { dice, kept } = M['paint.js']
+// Draws the field of heights over the wood. Only what has changed is drawn again, into bands of finished picture.
+
+
+
+
+
+const REACH = [1.3, 2.7, 5, 8.6], WIDE = REACH.map((s) => 1 / (0.5 + s * 0.16)), LAMP = [0, 92, 40], BAND = 96, NX = GRID.nx, NY = GRID.ny
+const expo = new Float32Array(1024); for (let i = 0; i < 1024; i++) expo[i] = 255 * Math.pow(1 - Math.exp(-i / 256), 0.92)
+const tone = (v) => expo[Math.min(1023, Math.max(0, (v * 256) | 0))]
+
+// the finest unevenness, as a tile: soft little lumps, and here and there a crystal that catches the light
+function powder() {
+  const n = 128, a = new Float32Array(n * n), out = new Int8Array(n * n), r = dice(7), at = (x, y) => a[((y + n) % n) * n + ((x + n) % n)]
+  for (let i = 0; i < a.length; i++) a[i] = r() - 0.5
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 0; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) s += at(x + u, y + v); out[y * n + x] = Math.max(-40, Math.min(40, s * 5)) }
+  for (let i = 0; i < 26; i++) out[(r() * n * n) | 0] = 110
+  return out
+}
+
+class SnowPicture {
+  constructor(back) { // back: the finished picture of the room with the bare table, in pixels
+    this.K = L.K; this.top = Math.floor((L.far - 1) * this.K); this.w = back.width; this.hh = back.height - this.top
+    const g = back.getContext('2d'); this.wood = new Uint32Array(g.getImageData(0, this.top, this.w, this.hh).data.buffer)
+    this.image = new ImageData(this.w, this.hh); this.px = new Uint32Array(this.image.data.buffer); this.px.set(this.wood)
+    this.bands = []; for (let y = 0; y < this.hh; y += BAND) { const [c, q] = kept(this.w, Math.min(BAND, this.hh - y)); this.bands.push({ c, g: q, y }) }
+    this.node = new Float32Array(NX * NY * 5) // r, g, b (already times cover), how much wood is seen, height
+    this.row = new Float32Array(NX * 5); this.cover = new Int32Array(this.w); this.grain = powder(); for (const q of this.bands) q.g.putImageData(this.image, 0, -q.y)
+    this.lumps = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) this.lumps[j * NX + i] = noise(i * 0.31, j * 0.37, 12) * 0.6 + noise(i * 0.83, j * 0.9, 14) * 0.4; this.light = 1; this.slow = { y0: TABLE.len, y1: 0, at: null, left: 0 }
+  }
+
+  shade(h, i0, j0, i1, j1) {
+    const N = this.node
+    for (let j = j0; j <= j1; j++) { const y = nodeY(j), jd = Math.max(0, j - 1), ju = Math.min(NY - 1, j + 1), jd3 = Math.max(0, j - 4), ju3 = Math.min(NY - 1, j + 4)
+      for (let i = i0; i <= i1; i++) {
+        const k = j * NX + i, o = k * 5, a = h[k], x = nodeX(i), il = Math.max(0, i - 1), ir = Math.min(NX - 1, i + 1), il3 = Math.max(0, i - 4), ir3 = Math.min(NX - 1, i + 4)
+        let nx = (h[j * NX + il] - h[j * NX + ir]) / (2 * CX), ny = (h[jd * NX + i] - h[ju * NX + i]) / (2 * CY); const m = 1 / Math.sqrt(nx * nx + ny * ny + 1); nx *= m; ny *= m
+        let lx = LAMP[0] - x, ly = LAMP[1] - y, lz = LAMP[2] - a; const far = Math.sqrt(lx * lx + ly * ly + lz * lz), flat = Math.sqrt(lx * lx + ly * ly) || 1; lx /= far; ly /= far; lz /= far
+        // what stands between here and the lamp
+        let sh = 1; const ux = lx * far / flat, uy = ly * far / flat, rise = (LAMP[2] - a) / flat
+        if (a < 9) for (let q = 0; q < 4; q++) { const s = REACH[q]; if (s > flat) break; const si = i + Math.round((ux * s) / CX), sj = j + Math.round((uy * s) / CY); if (si < 0 || sj < 0 || si >= NX || sj >= NY) break; const over = h[sj * NX + si] - (a + rise * s); if (over > 0) sh = Math.min(sh, 1 - Math.min(1, over * WIDE[q])) }
+        const fall = 1 / (1 + (far * far) / 2700), d1 = Math.max(0, nx * lx + ny * ly + m * lz) * 0.9 + 0.1, warm = d1 * (0.12 + 0.88 * sh) * fall * 4.2 * this.light
+        const round = (h[j * NX + il3] + h[j * NX + ir3] + h[jd3 * NX + i] + h[ju3 * NX + i]) / 4, hollow = clamp(1 - (round - a) * 0.075, 0.5, 1.15)
+        const blue = (Math.max(0, nx * -0.74 + ny * 0.2 + m * 0.62) * 0.62 + 0.42) * hollow, cover = smooth(0.1, 0.95, a), thin = 1 - 0.2 * (1 - cover), lump = 1 + (this.lumps[k] - 0.5) * 0.2
+        N[o] = tone((warm * 1.04 + blue * 0.36) * lump) * cover * thin; N[o + 1] = tone((warm * 0.74 + blue * 0.55) * lump) * cover * thin; N[o + 2] = tone((warm * 0.36 + blue * 1.05) * lump) * cover * thin
+        // the wood between the banks lies in their shade
+        N[o + 3] = (1 - cover) * clamp((0.38 + 0.62 * sh) * (0.35 + 0.65 * clamp(1 - (round - a) * 0.13, 0, 1)), 0, 1); N[o + 4] = a
+      } }
+  }
+
+  // draws what lies in a rectangle of the table
+  paint(h, x0, y0, x1, y1) {
+    const { K, w, hh, top, px, wood, node, row, cover, grain } = this
+    const i0 = clamp(Math.floor((x0 - X0) / CX) - 3, 0, NX - 1), i1 = clamp(Math.ceil((x1 - X0) / CX) + 3, 0, NX - 1), j0 = clamp(Math.floor(y0 / CY) - 7, 0, NY - 1), j1 = clamp(Math.ceil(y1 / CY) + 4, 0, NY - 1)
+    this.shade(h, i0, j0, i1, j1)
+    let high = 0; for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (h[j * NX + i] > high) high = h[j * NX + i]; high += 0.5
+    x0 -= 1.5; x1 += 1.5; y0 = Math.max(0, y0 - 4); y1 = Math.min(TABLE.len, y1 + 2)
+    const L0 = clamp(Math.floor(Math.min(Xat(x0, y0), Xat(x0, y1)) * K), 0, w) & ~1, R0 = Math.min(w, (clamp(Math.ceil(Math.max(Xat(x1, y0), Xat(x1, y1)) * K), 0, w) + 1) & ~1); if (R0 <= L0) return
+    // above this height nothing of the changed part can be seen; what was there before may have been higher, so a little more
+    const bottom = clamp(Math.ceil(Yat(y0) * K) - top, 1, hh), up = clamp(Math.floor((Yat(y1) - Math.max(high, 8) * scaleAt(y1) * L.tall) * K) - top, 0, hh)
+    for (let X = L0; X < R0; X += 2) cover[X] = bottom
+    const start = Math.min(hh - 1, bottom + Math.ceil(high * scaleAt(Math.max(0, y0 - 8)) * L.tall * K))
+    for (let Y = start | 1; Y >= up; Y -= 2) {
+      const s = Math.max(2.2, 7.2 - (L.near - (Y + top + 0.5) / K) / L.A), y = (1 / s - L.a) / L.b, off = y > TABLE.len || y < 0
+      const fy = clamp(y / CY, 0, NY - 1.001), j = fy | 0, v = fy - j, a = j * NX * 5, b = a + NX * 5
+      const ia = clamp(Math.floor(((L0 / K - MID) / s - X0) / CX), 0, NX - 2), ib = clamp(Math.ceil(((R0 / K - MID) / s - X0) / CX) + 1, 1, NX - 1)
+      if (!off) for (let q = ia * 5, e = ib * 5 + 5; q < e; q++) row[q] = node[a + q] + (node[b + q] - node[a + q]) * v
+      const du = 2 / (K * s * CX), hs = s * L.tall * K; let u = ((L0 + 1) / K - MID) / s / CX - X0 / CX
+      for (let X = L0; X < R0; X += 2, u += du) { // two points of the picture at a time: snow is soft
+        const to = cover[X]
+        if (off || u <= 0 || u >= NX - 1) { if (Y < to) { for (let q = Y * w + X, e = to * w; q < e; q += w) { px[q] = wood[q]; px[q + 1] = wood[q + 1] } cover[X] = Y } continue }
+        const i = u | 0, f = u - i, p = i * 5, q5 = p + 5, height = row[p + 4] + (row[q5 + 4] - row[p + 4]) * f; let from = Math.ceil(Y - height * hs); if (from < up) from = up; if (from >= to) continue; cover[X] = from
+        const see = row[p + 3] + (row[q5 + 3] - row[p + 3]) * f
+        if (see > 0.995) { for (let k = from * w + X, e = to * w; k < e; k += w) { px[k] = wood[k]; px[k + 1] = wood[k + 1] } continue }
+        const r = row[p] + (row[q5] - row[p]) * f, g = row[p + 1] + (row[q5 + 1] - row[p + 1]) * f, bl = row[p + 2] + (row[q5 + 2] - row[p + 2]) * f, rough = (r + g) * 0.0019
+        if (see <= 0.004) { for (let q = from, k = from * w + X; q < to; q++, k += w) {
+          const n = grain[(((q >> 1) & 127) << 7) | ((X >> 1) & 127)] * rough; let R = (r + n) | 0, G = (g + n) | 0, B = (bl + n) | 0; if (R > 255) R = 255; if (G > 255) G = 255; if (B > 255) B = 255; if (n < 0) { if (R < 0) R = 0; if (G < 0) G = 0; if (B < 0) B = 0 }
+          px[k] = px[k + 1] = 0xff000000 | (B << 16) | (G << 8) | R
+        } continue }
+        const see8 = (see * 256) | 0, r8 = (r * 256) | 0, g8 = (g * 256) | 0, b8 = (bl * 256) | 0
+        for (let k = from * w + X, e = to * w; k < e; k += w) for (let z = k; z < k + 2; z++) { const o = wood[z]; let R = (r8 + (o & 255) * see8) >> 8, G = (g8 + ((o >> 8) & 255) * see8) >> 8, B = (b8 + ((o >> 16) & 255) * see8) >> 8; if (R > 255) R = 255; if (G > 255) G = 255; if (B > 255) B = 255; px[z] = 0xff000000 | (B << 16) | (G << 8) | R }
+      }
+    }
+    for (const q of this.bands) { const a = Math.max(up, q.y), b = Math.min(bottom, q.y + q.c.height); if (b > a) q.g.putImageData(this.image, 0, -q.y, L0, a, R0 - L0, b - a) }
+  }
+
+  // What a thing changes on its way is drawn at once. What changes everywhere, slowly, waits its turn, so that no picture has too much to do.
+  update(h, dirty) {
+    const now = [], S = this.slow
+    for (const d of dirty) {
+      if (d[2] - d[0] > 45) { S.y0 = Math.min(S.y0, d[1]); S.y1 = Math.max(S.y1, d[3]); S.left = 2; continue } // snowing, melting: a brush goes over the whole of it, round and round
+      const p = now.find((q) => d[1] < q[3] + 4 && d[3] > q[1] - 4 && d[0] < q[2] + 4 && d[2] > q[0] - 4); if (p) { p[0] = Math.min(p[0], d[0]); p[1] = Math.min(p[1], d[1]); p[2] = Math.max(p[2], d[2]); p[3] = Math.max(p[3], d[3]) } else now.push([...d])
+    }
+    for (const p of now) this.paint(h, ...p)
+    if (now.length || !S.left) return
+    if (S.at === null || S.at <= S.y0) { S.at = S.y1; S.left--; if (!S.left) { Object.assign(S, { y0: TABLE.len, y1: 0, at: null }); return } }
+    const from = Math.max(S.y0, S.at - 5); this.paint(h, -TABLE.half - 1, from, TABLE.half + 1, S.at); S.at = from
+  }
+  warm() { const h = new Float32Array(NX * NY).fill(4); for (let i = 0; i < 24; i++) this.paint(h, -8, 40 + i, 8, 56 + i) } // so that the first push is as quick as the tenth
+  everything(h) { Object.assign(this.slow, { y0: TABLE.len, y1: 0, at: null, left: 0 }); this.paint(h, -TABLE.half - 1, 0, TABLE.half + 1, TABLE.len) }
+  draw(g) { for (const q of this.bands) g.drawImage(q.c, 0, (this.top + q.y) / this.K, q.c.width / this.K, q.c.height / this.K) }
+}
+
+
+return {SnowPicture, W, noise}
+})()
+M['things.js'] = (() => {
+const { L } = M['layout.js']
+const { dice, glow, hex, kept, line, mix, rgb } = M['paint.js']
+// The things on the table: each painted once, large, seen from her chair.
+
+
+
+const U = 7.2, SIZE = 24 // points to a unit where it is nearest; a picture is SIZE units wide and high, its foot at (12, 16)
+const cyl = (g, x, w, [a, b, c, d]) => { const q = g.createLinearGradient(x - w, 0, x + w, 0); q.addColorStop(0, a); q.addColorStop(0.3, c); q.addColorStop(0.5, b); q.addColorStop(1, d); return q }
+const oval = (g, x, y, rx, ry, f) => { g.fillStyle = f; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g.fill() }
+
+const HOW = {
+  salt(g) { // a glass cellar with a tin lid
+    const q = cyl(g, 0, 20, ['#5d6f7c', '#c9d3d2', '#eef2ec', '#4a5663']); g.fillStyle = q; g.beginPath(); g.moveTo(-15, -30); g.lineTo(-20, -2); g.quadraticCurveTo(0, 9, 20, -2); g.lineTo(15, -30); g.fill()
+    g.fillStyle = 'rgba(255,255,252,.86)'; g.beginPath(); g.moveTo(-16, -20); g.lineTo(-18.4, -3); g.quadraticCurveTo(0, 6.6, 18.4, -3); g.lineTo(16, -20); g.quadraticCurveTo(0, -14, -16, -20); g.fill(); line(g, [-11, -26, -14, -4], 2.4, 'rgba(255,255,255,.85)'); line(g, [12, -26, 15, -5], 1.2, 'rgba(60,80,100,.5)')
+    g.fillStyle = cyl(g, 0, 17, ['#4e4a48', '#a49d94', '#e8dfce', '#3c3a3d']); g.beginPath(); g.moveTo(-16.5, -37); g.lineTo(-16.5, -29); g.quadraticCurveTo(0, -21, 16.5, -29); g.lineTo(16.5, -37); g.fill(); oval(g, 0, -37, 16.5, 8.6, '#d9d0c0'); oval(g, -1, -38, 13, 6.2, '#f3ebda'); for (const [x, y] of [[0, -38], [-6, -38], [6, -38], [-3, -40.6], [3, -40.6], [-3, -35.4], [3, -35.4]]) oval(g, x, y, 1.2, 0.8, '#4d4641')
+  },
+  pepper(g) { // a small turned mill
+    g.fillStyle = cyl(g, 0, 18, ['#2a120c', '#6b3420', '#b0663a', '#200d0a']); g.beginPath(); g.moveTo(-17, -4); g.quadraticCurveTo(0, 8, 17, -4); g.lineTo(15, -14); g.quadraticCurveTo(7, -22, 11, -33); g.lineTo(-11, -33); g.quadraticCurveTo(-7, -22, -15, -14); g.fill(); line(g, [-15, -12, 0, -5, 15, -12], 1.6, 'rgba(20,6,4,.6)'); line(g, [-11, -30, -8, -20, -13, -10], 1.8, 'rgba(255,190,130,.6)')
+    oval(g, 0, -34, 13, 6, '#4b2216'); g.fillStyle = cyl(g, 0, 14, ['#2a120c', '#7a3c24', '#c67a48', '#240f0b']); g.beginPath(); g.ellipse(0, -39, 13, 10, 0, 0, 7); g.fill(); oval(g, -3, -44, 6, 3, 'rgba(255,214,160,.55)'); oval(g, 0, -50, 4, 3.6, '#c9a45c'); oval(g, -1, -51, 2, 1.4, '#fff0c0')
+  },
+  bread0(g) { loaf(g, 43, 24, 0) }, bread1(g) { loaf(g, 32, 22, 1) }, bread2(g) { loaf(g, 23, 19, 1) },
+  bread3(g) { loaf(g, 12, 11, 0); oval(g, 16, 1, 2.4, 1.8, '#c98a4a'); oval(g, -15, 3, 1.8, 1.3, '#a96a36') },
+  watch(g) { // her wristwatch, the strap lying open
+    for (const s of [-1, 1]) { g.save(); g.scale(s, 1); g.fillStyle = '#2c1719'; g.beginPath(); g.moveTo(12, -20); g.quadraticCurveTo(40, -26, 43, -9); g.quadraticCurveTo(42, 0, 34, 0); g.quadraticCurveTo(32, -10, 12, -6); g.fill(); g.fillStyle = s < 0 ? '#7b4038' : '#5c2f2d'; g.beginPath(); g.moveTo(12, -20.5); g.quadraticCurveTo(38, -27, 41, -11); g.quadraticCurveTo(34, -18, 12, -11); g.fill(); g.restore() }
+    oval(g, 0, -10, 20, 14.5, '#4d3a1d'); oval(g, 0, -13, 19.6, 14, '#c49a4e'); oval(g, -1, -14, 18, 12.4, '#f1d48e'); oval(g, 0, -13, 15.6, 10.6, '#f6efdc'); for (let i = 0; i < 12; i++) { const a = (i * Math.PI) / 6; line(g, [Math.cos(a) * 13, -13 + Math.sin(a) * 8.8, Math.cos(a) * 11, -13 + Math.sin(a) * 7.4], i % 3 ? 0.9 : 1.8, '#3b302a') }
+    line(g, [0, -13, -7, -16], 2.2, '#26201e'); line(g, [0, -13, 5, -20.4], 1.5, '#26201e'); oval(g, 0, -13, 1.6, 1.2, '#a03020'); oval(g, -6, -18, 6, 2.6, 'rgba(255,255,255,.5)'); g.fillStyle = '#a57c38'; g.fillRect(18.6, -15, 4.4, 5)
+  },
+  cup(g) { // the third cup, white with a blue rim; its saucer
+    oval(g, 0, 1, 33, 16.5, 'rgba(20,20,40,.5)'); oval(g, 0, -1.5, 33, 16, '#c3c6cd'); oval(g, -1, -3, 31, 14.6, '#eceae2'); oval(g, 0, -2, 18, 8.4, '#b9bcc6')
+    g.strokeStyle = '#8c93a4'; g.lineWidth = 6.4; g.beginPath(); g.ellipse(23, -19, 8, 8.4, 0, 0, 7); g.stroke(); g.strokeStyle = '#ece9e0'; g.lineWidth = 4; g.beginPath(); g.ellipse(23, -20, 8, 8.4, 0, 0, 7); g.stroke()
+    g.fillStyle = cyl(g, 0, 23, ['#8d96ab', '#dcdcd8', '#fbf8ee', '#767d92']); g.beginPath(); g.moveTo(-22, -31); g.bezierCurveTo(-21, -8, -13, 0, 0, 1); g.bezierCurveTo(13, 0, 21, -8, 22, -31); g.fill(); oval(g, 0, -31, 22, 10.6, '#4a72a8'); oval(g, 0, -31, 20.2, 9.3, '#f7f4ea'); oval(g, 0, -29.6, 18, 7.6, '#a9abb4'); oval(g, 1, -28, 14, 5, '#c9c8c8')
+    for (let i = -2; i <= 2; i++) oval(g, i * 7.2, -13 + Math.abs(i) * -1.4, 2.2, 2.6, '#5a80b4')
+  },
+  box(g, open = 0) { box(g, open) },
+  driver(g) { // his smallest screwdriver
+    g.save(); g.rotate(-0.42); line(g, [2, -4, 25, -4], 3.2, '#5b6370'); line(g, [2, -5, 25, -5], 1.3, '#f2f4f2'); g.fillStyle = '#d9dee0'; g.fillRect(24, -6, 3.4, 4)
+    g.fillStyle = '#4a1f14'; g.beginPath(); g.ellipse(-11, -3, 14.5, 6.6, 0, 0, 7); g.fill(); g.fillStyle = '#b4532c'; g.beginPath(); g.ellipse(-11, -4.4, 14, 5.6, 0, 0, 7); g.fill(); g.fillStyle = '#eda066'; g.beginPath(); g.ellipse(-12, -6.6, 10, 2, 0, 0, 7); g.fill(); g.fillStyle = '#cfa14d'; g.fillRect(1, -7.4, 4.4, 7); g.restore()
+  },
+}
+
+function loaf(g, w, h, cut) {
+  const r = dice(w); oval(g, 1, 0, w + 1, h * 0.62, '#4a2412'); const q = g.createRadialGradient(-w * 0.2, -h * 1.15, 2, 0, -h * 0.4, w * 1.15); q.addColorStop(0, '#f0b566'); q.addColorStop(0.45, '#c67d38'); q.addColorStop(1, '#6b3417'); g.fillStyle = q
+  g.beginPath(); g.moveTo(-w, -h * 0.25); g.bezierCurveTo(-w * 1.02, -h * 1.35, w * 1.02, -h * 1.35, w, -h * 0.25); g.bezierCurveTo(w * 0.9, h * 0.66, -w * 0.9, h * 0.66, -w, -h * 0.25); g.fill()
+  for (let i = 0; i < w * 5; i++) { const a = r() * 7, d = Math.sqrt(r()); oval(g, Math.cos(a) * d * w * 0.86, -h * 0.38 + Math.sin(a) * d * h * 0.62, 0.5 + r() * 1.5, 0.4 + r() * 0.7, r() > 0.45 ? 'rgba(255,226,170,.28)' : 'rgba(70,28,8,.22)') }
+  if (!cut) for (let i = -1; i <= 1; i++) { const x = i * w * 0.48; line(g, [x - w * 0.16, -h * 0.2, x, -h * 0.75, x + w * 0.2, -h * 0.94], w * 0.12, '#f3cd90'); line(g, [x - w * 0.16 - 2, -h * 0.2, x - 2, -h * 0.75, x + w * 0.2 - 2, -h * 0.94], 1.4, 'rgba(90,40,14,.7)') }
+  else { g.fillStyle = '#a8642c'; g.beginPath(); g.ellipse(w * 0.62, -h * 0.34, w * 0.42, h * 0.74, 0.12, 0, 7); g.fill(); g.fillStyle = '#f6dfb2'; g.beginPath(); g.ellipse(w * 0.66, -h * 0.33, w * 0.36, h * 0.65, 0.12, 0, 7); g.fill(); for (let i = 0; i < 26; i++) { const a = r() * 7, d = Math.sqrt(r()) * 0.86; oval(g, w * 0.66 + Math.cos(a) * d * w * 0.34, -h * 0.33 + Math.sin(a) * d * h * 0.62, 0.7 + r() * 1.3, 0.6 + r(), 'rgba(196,150,92,.65)') } }
+}
+
+// her mother's music box: walnut and brass, with a small flower laid into the lid; open: 0 to 1
+function box(g, open = 0) {
+  const w = 44, d = 26, h = 25 // half width, depth as seen, height
+  g.fillStyle = 'rgba(8,4,8,.45)'; g.beginPath(); g.ellipse(2, -10, w + 7, d * 0.86, 0, 0, 7); g.fill()
+  const front = g.createLinearGradient(0, -h, 0, 4); front.addColorStop(0, '#7c4526'); front.addColorStop(1, '#3c1c14'); g.fillStyle = front; g.beginPath(); g.roundRect(-w, -h, w * 2, h + 3, 3); g.fill()
+  for (let i = 0; i < 9; i++) line(g, [-w + 3, -h + 4 + i * 2.6, 0, -h + 5 + i * 2.6 + (i % 3), w - 3, -h + 3.4 + i * 2.6], 0.7, 'rgba(30,10,6,.3)')
+  for (const s of [-1, 1]) { g.fillStyle = '#b98b3e'; g.beginPath(); g.moveTo(s * w, 3); g.lineTo(s * (w - 12), 3); g.lineTo(s * w, -9); g.fill(); g.beginPath(); g.moveTo(s * w, -h); g.lineTo(s * (w - 9), -h); g.lineTo(s * w, -h + 9); g.fill() }
+  // the crank at its side
+  line(g, [w, -12, w + 7, -13], 3, '#8a6a33'); line(g, [w + 7, -13, w + 8, -21], 2.6, '#c9a14e'); oval(g, w + 8, -23, 3, 3, '#5a2416')
+  if (open > 0.02) { // inside: the brass drum and the comb
+    g.fillStyle = '#24110d'; g.beginPath(); g.roundRect(-w, -h - d, w * 2, d + 2, 3); g.fill(); g.fillStyle = '#5a1f22'; g.beginPath(); g.roundRect(-w + 4, -h - d + 3, w * 2 - 8, d - 4, 2); g.fill()
+    const q = g.createLinearGradient(0, -h - d + 4, 0, -h - 6); q.addColorStop(0, '#fbe3a0'); q.addColorStop(0.5, '#c4933c'); q.addColorStop(1, '#6b4718'); g.fillStyle = q; g.fillRect(-24, -h - d + 5, 48, 12); const r = dice(4); for (let i = 0; i < 40; i++) oval(g, -22 + r() * 44, -h - d + 6 + r() * 10, 0.7, 0.7, '#fff3cc'); g.fillStyle = '#c9ccd2'; for (let i = 0; i < 13; i++) g.fillRect(-22 + i * 3.5, -h - 8, 2.5, 6)
+    glow(g, 0, -h - d / 2, 40, [255, 210, 130], 0.4 * open)
+  }
+  const lift = open * 1.9, top = Math.cos(lift), y = -h - d // the lid turns about its far edge
+  const lid = top > 0 ? [[-w - 1, y], [w + 1, y], [w + 2, y + (d + 1) * top], [-w - 2, y + (d + 1) * top]] : [[-w - 1, y], [w + 1, y], [w - 1, y + (d + 6) * top * 1.4], [-w + 1, y + (d + 6) * top * 1.4]]
+  g.fillStyle = '#3a190f'; g.beginPath(); g.moveTo(...lid[0]); for (const p of lid.slice(1)) g.lineTo(p[0], p[1] + 3); g.fill()
+  const m = g.createLinearGradient(-w, y, w, y + d); m.addColorStop(0, '#c07a44'); m.addColorStop(0.5, '#8f5230'); m.addColorStop(1, '#5e2f1d'); g.fillStyle = m; g.beginPath(); g.moveTo(...lid[0]); for (const p of lid.slice(1)) g.lineTo(...p); g.closePath(); g.fill(); g.strokeStyle = '#d2a452'; g.lineWidth = 1.5; g.stroke()
+  if (top > 0.3) { g.save(); g.translate(0, y + (d * top) / 2); g.scale(1, 0.55 * top); for (let i = 0; i < 6; i++) { g.save(); g.rotate((i * Math.PI) / 3); oval(g, 0, -8.6, 3.6, 6.4, '#ecd9a8'); g.restore() } oval(g, 0, 0, 3.4, 3.4, '#c4873a'); g.restore(); line(g, [-w + 5, y + 3 * top, w - 5, y + 3 * top], 1, 'rgba(255,220,160,.5)') }
+}
+
+const stock = new Map()
+function picture(id, size = 0, open = 0) {
+  const step = Math.round(open * 12), key = id === 'bread' ? id + Math.min(3, size) : id === 'box' && step ? 'box' + step : id
+  let p = stock.get(key); if (p && p.K === L.K) return p.c
+  const k = L.K * U, [c, g] = kept(SIZE * k, SIZE * k); g.setTransform(L.K, 0, 0, L.K, 12 * k, 16 * k); if (step && id === 'box') box(g, step / 12); else HOW[key](g)
+  p = { c, K: L.K }; stock.set(key, p); return c
+}
+// draws a thing with its foot at (X, Y), s points to a unit
+function drawThing(g, id, X, Y, s, { size = 0, open = 0, tilt = 0, shade = 0.5, a = 1 } = {}) {
+  if (shade > 0 && id !== 'box') { g.fillStyle = `rgba(14,8,18,${shade})`; g.beginPath(); const w = { salt: 3.1, pepper: 2.8, bread: [6.4, 4.8, 3.6, 2][Math.min(3, size)], watch: 5.6, cup: 4.8, driver: 4 }[id]; g.ellipse(X + s * 0.35, Y + s * 0.25, w * s, w * s * 0.52, 0, 0, 7); g.fill() }
+  g.save(); g.translate(X, Y); if (tilt) g.rotate(tilt); if (a < 1) g.globalAlpha = a; g.drawImage(picture(id, size, open), -12 * s, -16 * s, SIZE * s, SIZE * s); g.restore()
+}
+
+
+return {box, picture, drawThing, hex, mix, rgb}
+})()
+M['view.js'] = (() => {
+const { DAD, HERS, SNOW, TABLE } = M['constants.js']
+const { FACE, Father } = M['father.js']
+const { HER_SKIN, POSES, blend, keptHand } = M['hands.js']
+const { House, paintHer } = M['house.js']
+const { L, MID, W, Xat, Yat, scaleAt } = M['layout.js']
+const { dice, glow, limb, line, rgb } = M['paint.js']
+const { PANE, paintGlow, paintLamp, paintRoom } = M['room.js']
+const { HIS, SLOT } = M['sim.js']
+const { BEAT, MENDED, TUNE } = M['sound.js']
+const { SnowPicture } = M['snowdraw.js']
+const { clamp, heightAt, lerp, smooth } = M['snow.js']
+const { drawThing } = M['things.js']
+// Puts the picture together, sixty to two hundred and forty times a second, from what the rules say.
+
+
+
+
+
+
+
+
+
+
+
+
+
+const TAU = Math.PI * 2, FONT = "Georgia, 'Noto Serif', 'Times New Roman', serif"
+const toward = (a, b, dt, k) => a + (b - a) * (1 - Math.exp(-dt * k))
+const kf = (keys, t) => { let i = 0; while (i < keys.length - 2 && t > keys[i + 1][0]) i++; const a = keys[i], b = keys[i + 1], u = smooth(a[0], b[0], t); return a.slice(1).map((v, q) => lerp(v, b[q + 1], u)) }
+
+const SLEEVE = [[22, 26, 48], [46, 58, 92], [104, 122, 160]]
+class View {
+  constructor() {
+    const [room] = paintRoom(); this.room = room; this.snow = new SnowPicture(room); this.snow.warm(); this.lamp = paintLamp(); this.glow = paintGlow(); this.made = { turn: 0 }; this.dad = new Father(this.made); this.house = new House(); this.her = paintHer()
+    this.face = { ...FACE }; this.wish = { ...FACE }; this.t = 0
+    this.hands = { [-1]: this.restHand(-1), 1: this.restHand(1) }; this.mine = { [-1]: { X: 56, Y: L.H + 8, pose: { ...POSES.rest }, z: 0 }, 1: { X: 356, Y: L.H + 8, pose: { ...POSES.rest }, z: 0 } }
+    this.bits = []; this.flakes = []; this.marks = []; this.flare = 0; this.blink = 2; this.jolt = 0; this.words = true; this.sip = 6; this.look = null; this.say = { text: '', a: 0 }; this.drops = null
+  }
+  restHand(s) { return { X: MID + s * 74, Y: Yat(118), z: 0, a: -s * 0.42, pose: { ...POSES.rest }, size: 1.02 } }
+
+  // ---- what has just happened ---------------------------------------------------------------------------------------
+  heard(e, sim) {
+    const th = e.id && sim.things[e.id]
+    if (e.type === 'clink') { this.jolt = 1; this.puff(th.x, th.y, 14, 26) }
+    if (e.type === 'stuck' && e.heavy) this.puff(th.x, th.y + 6, 16, 18)
+    if (e.type === 'arrived') this.puff(e.x, e.y, 7, 12)
+    if (e.type === 'bump') this.puff(sim.things[e.other].x, sim.things[e.other].y, 10, 16)
+    if (e.type === 'stopped') this.puff(e.x, e.y, 5, 10)
+    if (e.type === 'strain') this.puff(th.x, th.y + 7, 5, 8)
+    if (e.type === 'broke') this.crumbs()
+  }
+  puff(x, y, n, v) { for (let i = 0; i < n; i++) { const a = Math.random() * TAU, q = v * (0.3 + Math.random() * 0.7); this.bits.push({ x: x + Math.cos(a) * 3, y: y + Math.sin(a) * 3, z: 2, vx: Math.cos(a) * q, vy: Math.sin(a) * q, vz: 10 + Math.random() * 16, r: 0.18 + Math.random() * 0.3, c: 0 }) } if (this.bits.length > 160) this.bits.splice(0, this.bits.length - 160) }
+  crumbs() { for (let i = 0; i < 14; i++) this.bits.push({ x: (Math.random() - 0.5) * 6, y: 104, z: 9, vx: (Math.random() - 0.5) * 16, vy: (Math.random() - 0.5) * 8, vz: 4 + Math.random() * 8, r: 0.14 + Math.random() * 0.2, c: 1 }) }
+  nudge(id) { this.nudged = { id, t: 0 } }
+  // where at the end there is only wood: under the cup and above what lies on her side
+  wood() { return Yat(70) + 42 }
+  touched(X, Y) { this.marks.push({ X, Y, t: 0 }); if (this.marks.length > 6) this.marks.shift() }
+
+  // ---- how her father sits, and what his hands do ------------------------------------------------------------------
+  pose(sim, app, dt) {
+    const w = this.wish, d = sim.dad, open = Math.min(1, sim.open.way * 0.7 + sim.open.all * 0.6), t = this.t, H = { [-1]: { ...this.restHand(-1) }, 1: { ...this.restHand(1) } }; Object.assign(w, FACE)
+    let quick = { [-1]: 9, 1: 9 }, faceK = 5; this.held = null; this.spoon = null; this.off = 0
+    const calm = 1 - d.flinch
+    w.shoulders = lerp(0.42, 0.02, open); w.worry = lerp(0.35, 0.1, open); w.gy = lerp(0.75, 0.2, open); w.nod = lerp(0.42, 0.08, open); w.lids = lerp(0.3, 0.14, open); w.breath = Math.sin(t * 1.25)
+    // his eyes go to whatever moves, or to her thumb
+    const slide = Object.values(sim.things).find((q) => q.where === 'slide' || q.where === 'hand'), at = (X, Y, k = 1) => { w.gx = clamp((X - MID) / 130, -1, 1) * k; w.gy = clamp((Y - 170) / 330, -0.5, 1); w.turn = clamp((X - MID) / 260, -0.7, 0.7) * k; w.nod = clamp((Y - 260) / 700, 0, 0.6) }
+    const put = (s, X, Y, z, pose, a, k = 12) => { H[s] = { X, Y, z, a: a ?? -s * 0.42, pose, size: 1.02 }; quick[s] = k }
+    const hold = (s, X, Y, z, pose = POSES.grip, k = 16) => put(s, X + s * 17, Y - 34, z, pose, s * 0.34, k) // his hand round something whose foot is at (X, Y)
+    const fresh = Object.values(sim.things).find((q) => q.where === 'brought')
+    if (slide) at(Xat(slide.x, slide.y), Yat(slide.y)); else if (fresh && !d.act) at(Xat(fresh.x, fresh.y), Yat(fresh.y))
+    else if (this.look && this.look.t > 0 && !d.act) at(this.look.X, this.look.Y, 0.8)
+    if (slide && slide.where === 'slide' && slide.from === 'her' && slide.y > 38) { // it is coming: the hand rises, and comes down on it
+      const s = slide.x >= 0 ? 1 : -1, near = smooth(46, DAD.catchAt - 2, slide.y), v = Math.hypot(slide.vx, slide.vy), tx = Xat(slide.x, clamp(slide.y + 6, DAD.reach, 104)), ty = Yat(clamp(slide.y, DAD.reach + 2, 104)), late = slide.missed
+      put(s, lerp(H[s].X, tx + s * 5, near), lerp(H[s].Y, ty - 40, near), late ? 34 : near < 1 ? 26 * near : 4, POSES.over, -s * 0.12, 18); if (v > 90 && near > 0.2) { w.brow = 0.7; w.lids = 0 }
+      if (slide.id === 'box' || slide.id === 'cup' || slide.id === 'bread') put(-s, lerp(H[-s].X, tx - s * 24, near), lerp(H[-s].Y, ty - 40, near), 14 * near, POSES.over, s * 0.12, 14)
+    } else if (!d.act && !d.queue.length && !sim.end) { // he waits, one hand a little nearer to where she might send something
+      const first = sim.learnt.push === 0, rest = Object.values(sim.things).find((q) => q.where === 'rest' && q.y > 55), s = rest ? (rest.x >= 0 ? 1 : -1) : 1
+      if (first) put(1, MID + 46, Yat(103), 0, POSES.reach, -0.2, 6); else if (rest) put(s, lerp(MID + s * 60, Xat(rest.x, 100), 0.7), Yat(104) - 14, 0, POSES.reach, -s * 0.15, 6)
+    }
+    for (const q of Object.values(sim.things)) if (q.where === 'slide' && q.from === 'his' && q.y > 92) { const s = q.x >= 0 ? 1 : -1; put(s, Xat(q.x, q.y) + s * 5, Yat(q.y) - 40, 2, POSES.reach, -s * 0.12, 26) } // he gives it its push
+    if (d.queue.length && !d.act) { const q = sim.things[d.queue[0].id], s = q.x >= 0 ? 1 : -1; put(s, Xat(q.x, q.y) + s * 5, Yat(q.y) - 40, 2, POSES.over, -s * 0.12, 22) }
+    // the evening goes on: now and then a spoonful
+    if (app.sip !== undefined) this.eat(app.sip, w, put); else if (!d.act && !d.queue.length && !slide && !sim.end && !sim.his && !sim.hand && d.flinch < 0.05 && sim.learnt.push > 0) { this.sip -= dt; if (this.sip < 0) { this.eat(-this.sip, w, put); if (this.sip < -3) this.sip = 9 + Math.random() * 8 } } else if (this.sip < 0) this.sip = 5
+    if (d.act) this.act(sim, d.act, w, put, hold)
+    if (sim.end) this.ending(sim, w, put, hold)
+    if (d.flinch > 0) { const q = smooth(0, 0.35, d.flinch); w.shoulders = lerp(w.shoulders, 1.3, q); w.nod = lerp(w.nod, 1.15, q); w.gy = lerp(w.gy, 1, q); w.gx *= 1 - q; w.lids = lerp(w.lids, 0.62, q); w.worry = lerp(w.worry, 0.95, q); w.y = 9 * q; w.brow *= 1 - q; faceK = 8 }
+    if (sim.his) { const h = sim.his, X = Xat(h.x, h.y), Y = Yat(h.y), s = h.x >= 0 ? 1 : -1; if (!h.away) { put(s, X + s * 3, Y - 32, 18 * (1 - smooth(0, 0.6, h.t)), POSES.flat, -s * 0.1, 7); at(X - 10, Y + 60); w.worry = 0.3; w.shoulders = 0.1 } }
+    void calm
+    // blinking
+    this.blink -= dt; if (this.blink < 0) this.blink = 2.2 + Math.random() * 3.4; const shut = this.blink < 0.16 ? 1 : 0
+    const f = this.face; for (const k of Object.keys(f)) f[k] = k === 'glasses' ? toward(f[k], w[k], dt, 9) : toward(f[k], w[k], dt, k[0] === 'g' ? 11 : k === 'open' ? 14 : faceK); if (shut) f.lids = toward(f.lids, 1, dt, 38)
+    f.chew = w.chew
+    for (const s of [-1, 1]) { const h = this.hands[s], q = H[s], k = quick[s]; h.X = toward(h.X, q.X, dt, k); h.Y = toward(h.Y, q.Y, dt, k); h.z = toward(h.z, q.z, dt, k * 1.3); h.a = toward(h.a, q.a, dt, k); h.pose = blend(h.pose, q.pose, 1 - Math.exp(-dt * k)); h.size = toward(h.size, q.size, dt, 8) }
+  }
+  eat(t, w, put) { // one spoonful of soup, three seconds; (X, Y) is the bowl of the spoon
+    const soup = Yat(121) + 2, mouth = this.dad.Y + 41 + this.face.nod * 6, [X, Y, up] = kf([[0, MID - 20, soup - 6, 0], [0.45, MID - 12, soup + 2, 0], [1.2, MID - 3, mouth, 1], [1.75, MID - 3, mouth, 1], [2.5, MID - 24, soup - 6, 0], [3, MID - 34, soup - 2, 0]], t), a = 0.95 + up * 0.75
+    put(-1, X - Math.sin(a) * 66, Y - Math.cos(a) * 66, 0, POSES.pinch, -a, 24); this.spoon = { up, X, Y, full: t > 0.4 && t < 1.45 }; w.gy = lerp(0.95, 0.6, up); w.nod = lerp(0.55, 0.3, up); w.open = smooth(0.9, 1.2, t) * (1 - smooth(1.45, 1.65, t)); if (t > 1.8) w.chew = t * 11; w.lids = 0.25 + 0.3 * up; w.gx = 0
+  }
+  // what he does with what has arrived
+  act(sim, a, w, put, hold) {
+    const t = a.t, th = sim.things[a.id], X0 = Xat(th.x, th.y), Y0 = Yat(th.y), base = Yat(121), show = (X, Y, more) => { this.held = { id: a.id, X, Y, s: 4.95, size: th.size, ...more } }
+    if (a.id === 'salt' || a.id === 'pepper') {
+      const s = a.id === 'salt' ? 1 : -1, [hx, hy] = HIS[a.id], [X, Y, tilt] = kf([[0, X0, Y0, 0], [0.55, MID + s * 34, base - 34, 0], [0.8, MID + s * 24, base - 40, -s * 2.1], [1.75, MID + s * 24, base - 40, -s * 2.1], [2.25, Xat(hx, hy), Yat(hy), 0], [2.7, Xat(hx, hy), Yat(hy), 0]], t), shake = t > 0.8 && t < 1.7 ? Math.sin(t * 34) * 3 : 0
+      show(X + shake * 0.4, Y + shake, { tilt }); hold(s, X, Y + shake - (tilt ? 4 : 0), 0, POSES.grip, 24); w.gy = 0.8; w.nod = 0.4; w.gx = s * 0.25
+      if (t > 0.85 && t < 1.65 && Math.random() < 0.5) this.bits.push({ px: true, X: X - s * 17 + Math.random() * 6 - 3, Y: Y - 14, vX: 0, vY: 30, c: a.id === 'salt' ? 0 : 2, r: 0.9, life: 0.4 })
+      if (t > 1.7) { w.gy = 0.1; w.nod = 0.1; w.smile = 0.5; w.gx = 0; w.brow = 0.4 }
+      if (a.id === 'pepper' && a.n === 1 && t > 1.8) { w.lids = 0.9; w.brow = 0.8; w.nod = -0.2 }
+    } else if (a.id === 'bread') {
+      const [X, Y] = kf([[0, X0, Y0], [0.6, MID, base - 16], [1.1, MID, base - 30], [2.6, MID, base - 24]], t), apart = smooth(1.05, 1.3, t) * 20
+      if (t < 1.05) show(X, Y); else { this.held = { id: 'bread', X: X - apart, Y, s: 4.95, size: Math.min(3, th.size + 1), more: { X: X + apart, Y: Y + 2 } } }
+      const r = [30, 25, 20, 14][Math.min(3, th.size)]; put(1, X + r + apart * 0.7 + 8, Y - 36, 0, POSES.grip, 0.3, 20); put(-1, X - r - apart * 0.7 - 8, Y - 36, 0, POSES.grip, -0.3, 20)
+      w.gy = 0.7; w.nod = 0.35; if (t > 0.9 && t < 1.2) w.knit = 0.6; if (t > 1.4) { w.gy = 0.1; w.smile = 0.7; w.nod = 0.05; w.brow = 0.3 } if (th.size >= 3) { w.brow = 0.9; w.smile = 0.2 }
+    } else if (a.id === 'watch') {
+      const [X, Y] = kf([[0, X0, Y0], [0.6, MID + 4, base - 44], [2.6, MID + 4, base - 46], [3.4, MID + 26, Yat(106)]], t); show(X, Y, { tilt: Math.sin(t * 3) * 0.04, top: t > 0.35 && t < 3, over: true })
+      put(1, X + 52, Y - 22, 0, POSES.pinch, 1.05, 20); put(-1, X - 52 + (t > 1.5 && t < 2.5 ? Math.sin(t * 16) * 2 : 0), Y - 24, 0, POSES.pinch, -1.05, 20)
+      w.gy = 1; w.nod = 0.62; w.squint = 0.7; w.knit = 0.5; w.gx = 0.05; if (t > 1.3 && t < 1.9) { w.gy = 0.05; w.nod = 0.3; w.squint = 0; w.brow = 0.8; w.knit = 0 } if (t > 2.6) { w.gy = 0.1; w.nod = 0.1; w.smile = 0.45; w.squint = 0; w.knit = 0 }
+      if (a.n === 2 && t > 1.3) { w.smile = 0.6; w.gy = 0.05; w.nod = 0.1; w.brow = 0.2; w.squint = 0; w.knit = 0 }
+    } else if (a.id === 'cup') { // the third cup: he looks at it, takes off his spectacles and polishes them for a while
+      const [X, Y] = t < 4.4 ? kf([[0, X0, Y0], [0.7, MID + 58, base + 20], [1.2, MID + 58, base + 20]], Math.min(t, 1.2)) : kf([[4.4, MID + 58, base + 20], [5.6, Xat(4, DAD.sendFrom), Yat(DAD.sendFrom)]], t); show(X, Y)
+      const wipe = smooth(1.5, 1.9, t) * (1 - smooth(3.5, 3.85, t)); w.gy = 0.95; w.nod = 0.6; w.worry = 0.8; w.lids = 0.4; w.shoulders = 0.35
+      if (t < 1.5) { put(1, X + 40, Y - 46, 0, POSES.grip, 0.6, 16); put(-1, X - 40, Y - 46, 0, POSES.grip, -0.6, 16) }
+      else if (t < 3.7) { const k = Math.sin(t * 9) * 3; put(1, MID + 44, this.dad.Y + 108 + k, 0, POSES.pinch, 1.0, 14); put(-1, MID - 46, this.dad.Y + 112, 0, POSES.pinch, -1.0, 14); w.glasses = 1; w.lids = 0.5; this.off = wipe }
+      else { w.gy = 0.75; w.gx = 0.9; w.turn = 0.8; w.nod = 0.25; w.worry = 0.55; w.lids = 0.28; if (t > 4.2) put(1, X + 20, Y - 42, 0, POSES.grip, 0.3, 14) }
+    } else if (a.id === 'driver') {
+      const [X, Y] = kf([[0, X0, Y0], [0.55, MID + 16, base - 58], [1.7, MID + 16, base - 58], [2.2, MID + 20, Yat(106)]], t); show(X, Y, { tilt: 0.2, over: true }); put(1, X + 26, Y - 24, 0, POSES.pinch, 0.8, 20); w.gy = 0.8; w.nod = 0.4; w.brow = 0.5; if (t > 0.9) { w.gy = 0.1; w.smile = 0.8; w.nod = 0.1 }
+    }
+    if (sim.dad.line && this.t - this.saidAt < 0.9) w.open = Math.max(w.open, 0.28 + 0.3 * Math.sin((this.t - this.saidAt) * 21))
+  }
+  ending(sim, w, put, hold) {
+    const e = sim.end, t = e.t, b = sim.things.box, X1 = MID - 2, Y1 = Yat(107), s = 5.05; let X = X1, Y = Y1, open = 1; const rest = () => { put(1, MID + 68, Yat(112) - 30, 0, POSES.rest, 0.35, 5); put(-1, MID - 70, Yat(112) - 30, 0, POSES.rest, -0.35, 5) }
+    w.shoulders = 0.1; w.worry = 0.5; w.gx = 0; w.gy = 0.9; w.nod = 0.5; w.turn = 0; w.lids = 0.25
+    if (e.step === 'take') { const u = smooth(0.2, 1.3, t); X = lerp(Xat(b.x, b.y), X1, u); Y = lerp(Yat(b.y), Y1, u); open = 0; put(1, X + 44, Y - 46, 0, POSES.over, 0.25, 14); put(-1, X - 44, Y - 46, 0, POSES.over, -0.25, 14); w.worry = 0.8 }
+    else if (e.step === 'open') { open = smooth(0.35, 1.3, t); put(1, X + 34, Y - 56 - open * 18, 0, POSES.pinch, 0.5, 12); put(-1, X - 48, Y - 44, 0, POSES.over, -0.3, 12) }
+    else if (e.step === 'play') { rest(); w.lids = 0.38; if (t > 3.4 && t < 6.2) { w.gx = 0.95; w.turn = 0.8; w.gy = 0.6; w.nod = 0.15 } }
+    else if (e.step === 'stopped') { rest(); w.lids = 0.55; w.worry = 0.9; w.gy = 1; w.nod = 0.6; w.shoulders = 0.25 }
+    else if (e.step === 'hand') { rest(); const q = smooth(0, 0.8, t); put(-1, lerp(MID - 70, MID - 44, q), lerp(Yat(112) - 30, Yat(94) - 26, q), 0, POSES.open, -0.12, 7); w.gy = 0.25; w.nod = 0.12; w.worry = 0.6; w.lids = 0.12; w.brow = 0.3 }
+    else if (e.step === 'mend') { put(1, X + 42, Y - 44, 0, POSES.over, 0.3, 10); const a = t < 0.5 ? 0 : Math.sin(t * 7) * 0.12; put(-1, lerp(MID - 44, X - 44, smooth(0.3, 0.9, t)), lerp(Yat(94) - 26, Y - 62, smooth(0.3, 0.9, t)), 0, POSES.pinch, -0.95 + a, 12); w.squint = 0.8; w.knit = 0.5; w.nod = 0.72; w.gy = 1; w.worry = 0.1; w.lean = -0.25; w.y = 6; this.held = { id: 'driver', X: lerp(MID - 40, X - 6, smooth(0.3, 0.9, t)), Y: lerp(Yat(90), Y - 44, smooth(0.3, 0.9, t)), s: 4.6, tilt: a * 2 + 0.7, top: true } }
+    else { rest(); w.worry = 0.3; const v = e.step === 'rest' ? t : 99; if (e.step === 'rest') { if (v < 3.2) { w.gy = 0.95; w.nod = 0.5 } else if (v < 7) { w.brow = 0.6; w.gy = 0.7; w.nod = 0.3 } else if (v < 11.5) { w.gx = 0.95; w.turn = 0.8; w.gy = 0.5; w.nod = 0.1; w.smile = 0.7; w.lids = 0.3 } else { w.lids = 0.85; w.smile = 0.9; w.nod = 0.15; w.gy = 0.4 } } else { w.gx = 0; w.gy = 0.05; w.nod = 0.02; w.smile = 0.85; w.lids = 0.16; w.worry = 0.35; if (e.step === 'say' && t > 0.2 && t < 3.6) w.open = 0.22 + 0.22 * Math.sin(t * 17) * Math.sin(t * 5.3) } w.shoulders = 0 }
+    this.box = { X, Y, s, open }
+  }
+
+  // each note leaves the box as a speck of light; when the tune breaks off, nothing more comes, and the drum tugs at its place
+  notes(sim, dt) {
+    const e = sim.end, list = e && (e.step === 'play' ? TUNE : e.step === 'rest' ? MENDED : null); if (!list || !this.box) return
+    let u = 0.12; for (const [n, l] of list) { if (e.t >= u && e.t - dt < u) for (let i = 0; i < 3; i++) this.bits.push({ px: true, note: true, X: this.box.X - 22 + (n - 72) * 3 + (Math.random() - 0.5) * 8, Y: this.box.Y - 52, vX: (Math.random() - 0.5) * 12, vY: -30 - Math.random() * 16, r: 1.3 + Math.random() * 1.3, life: 1.7, c: 0 }); u += l * BEAT }
+  }
+
+  // ---- her hands ----------------------------------------------------------------------------------------------------
+  herHands(sim, app, dt) {
+    const T = app.thumb, G = { [-1]: { X: 54, Y: L.H + 10, z: 0, pose: POSES.rest, k: 9 }, 1: { X: 358, Y: L.H + 10, z: 0, pose: POSES.rest, k: 9 } }
+    if (sim.held || (T && T.kind === 'none')) { const s = T && T.X0 < 170 ? -1 : 1; G[s] = { X: T.X + s * 12, Y: T.Y + 60, z: 0, pose: sim.held ? POSES.push : POSES.reach, k: 40 }; this.side = s }
+    else if (sim.hand) { const X = Xat(sim.hand.x, sim.hand.y), Y = Yat(sim.hand.y), s = X < 170 ? -1 : 1; G[s] = { X: X + s * 2, Y: Y + 40, z: 0, pose: POSES.flat, k: 22 }; this.side = s }
+    else for (const q of Object.values(sim.things)) if (q.where === 'brought' || q.where === 'home') { const s = SLOT[q.id][0] < 0 ? -1 : 1; G[s] = { X: Xat(q.x, q.y) + s * 8, Y: Yat(q.y) + 58, z: 0, pose: POSES.push, k: 24 } }
+    for (const s of [-1, 1]) { const h = this.mine[s], q = G[s]; h.X = toward(h.X, q.X, dt, q.k); h.Y = toward(h.Y, q.Y, dt, q.k); h.pose = blend(h.pose, q.pose, 1 - Math.exp(-dt * 16)) }
+  }
+  drawMine(g, s) {
+    const h = this.mine[s], bx = MID + s * 190, by = L.H + 90, a = Math.atan2(h.X - bx, -(h.Y - by)), turn = clamp(a * 0.55 + -s * 0.1, -0.8, 0.8), [dark, mid, lit] = SLEEVE
+    g.fillStyle = 'rgba(10,6,16,.3)'; g.beginPath(); g.ellipse(h.X + 5, h.Y - 22, 27, 34, turn, 0, TAU); g.fill()
+    const wx = h.X, wy = h.Y, ux = wx - bx, uy = wy - by, d = Math.hypot(ux, uy) || 1, cx = wx - (ux / d) * 14, cy = wy - (uy / d) * 14
+    limb(g, bx, by, 74, cx, cy, 44, SLEEVE, -2.2)
+    keptHand(this.made, 'hers' + s, g, wx, wy, Math.PI + turn, 1.28, h.pose, -s, HER_SKIN)
+    // the cuff
+    const nx = -uy / d, ny = ux / d; line(g, [cx + nx * 21, cy + ny * 21, cx + (ux / d) * 4, cy + (uy / d) * 4, cx - nx * 21, cy - ny * 21], 10, rgb(dark)); line(g, [cx + nx * 20, cy + ny * 20 - 1, cx + (ux / d) * 4, cy + (uy / d) * 4 - 1.5, cx - nx * 20, cy - ny * 20 - 1], 6.5, rgb(mid)); line(g, [cx + nx * 19, cy + ny * 19 - 3, cx + (ux / d) * 4, cy + (uy / d) * 4 - 4, cx - nx * 19, cy - ny * 19 - 3], 1.4, rgb(lit, 0.8))
+  }
+
+  // ---- one picture --------------------------------------------------------------------------------------------------
+  draw(g, sim, app, dt, mixIn) {
+    this.t += dt; this.made.turn++; const K = L.K, H = L.H; g.setTransform(K, 0, 0, K, 0, 0)
+    if (this.look) { this.look.t -= dt } if (app.thumb) this.look = { X: app.thumb.X, Y: app.thumb.Y, t: 1.2 }
+    // the snow and a hand that changes its pose are never painted in the same picture: they take turns
+    const m = this.made, snowy = sim.dirty.length || this.snow.slow.left; m.free = true
+    if (sim.all) { sim.all = false; sim.dirty.length = 0; this.snow.everything(sim.h) } else if (snowy && m.waiting && !this.late) this.late = true
+    else { this.late = false; if (snowy) { this.snow.update(sim.h, sim.dirty); sim.dirty.length = 0; m.free = false } }
+    if (app.intro && (app.intro.step === 'house' || app.intro.step === 'window')) { this.house.draw(g, app, this.t); this.overlay(g, sim, app, dt); return }
+    if (dt > 0) { this.pose(sim, app, dt); this.herHands(sim, app, dt); this.notes(sim, dt) }
+    g.drawImage(this.room, 0, 0, this.room.width, (L.far + 40) * K, 0, 0, W, L.far + 40)
+    this.window(g, app, sim)
+    this.dad.behind(g, this.face)
+    this.snow.draw(g)
+    this.table(g, sim, app, dt, mixIn)
+    this.falling(g, sim, dt)
+    const j = 0; g.drawImage(this.lamp, MID - 95 + j, 0, 190, 84); g.globalCompositeOperation = 'screen'; g.globalAlpha = 0.85; g.drawImage(this.glow, MID - 160, 0, 320, 320); if (this.flare > 0.01) { g.globalAlpha = Math.min(1, this.flare); g.drawImage(this.glow, MID - 420, -210, 840, 940) } g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'
+    if (app.intro && app.intro.step === 'fight') this.fight(g, app.intro.t)
+    this.overlay(g, sim, app, dt)
+    void H
+  }
+
+  window(g, app, sim) {
+    const P = PANE; g.save(); g.beginPath(); g.rect(P.x, P.y, P.w, P.h); g.clip()
+    // her reflection, now and then
+    const e = sim.end, want = e ? (e.step === 'play' || e.step === 'stopped' ? 0.6 : e.step === 'hand' ? 0.3 : 0.7) : app.held > 0 ? 0 : 0.28 + 0.2 * Math.sin(this.t * 0.23); this.seen = toward(this.seen || 0, Math.max(0, want), 1 / 60, 0.8); if (this.seen > 0.02) { g.globalAlpha = this.seen; g.drawImage(this.her, P.x + 2, P.y + 28, 92, 122); g.globalAlpha = 1 }
+    g.lineCap = 'round'; for (let i = 0; i < 16; i++) { const v = 26 + (i * 37) % 60, y = P.y + ((this.t * v + i * 53) % (P.h + 40)) - 20, x = P.x + ((i * 29.7) % P.w) + Math.sin(y * 0.06 + i) * 1.6, l = 7 + (i % 4) * 5; g.strokeStyle = `rgba(176,205,236,${0.16 + (i % 3) * 0.08})`; g.lineWidth = 1 + (i % 3) * 0.4; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 0.6, y + l); g.stroke(); g.fillStyle = 'rgba(214,232,250,.5)'; g.beginPath(); g.arc(x + 0.6, y + l, 1.2, 0, TAU); g.fill() }
+    g.restore(); g.fillStyle = '#3a2a20'; g.fillRect(P.x + P.w / 2 - 2.5, P.y, 5, P.h); g.fillRect(P.x, P.y + 58, P.w, 4); g.fillStyle = 'rgba(255,190,120,.22)'; g.fillRect(P.x + P.w / 2 + 1.4, P.y, 1.2, P.h)
+    const f = 0.05 + 0.03 * Math.sin(this.t * 7.3) + 0.02 * Math.sin(this.t * 17); glow(g, 372, 232, 60, [255, 130, 50], f + 0.05)
+  }
+
+  plate(g) {
+    const X = Xat(DAD.plate.x, DAD.plate.y) + this.jolt * Math.sin(this.t * 60) * 2, Y = Yat(DAD.plate.y); const o = (dx, dy, rx, ry, c) => { g.fillStyle = c; g.beginPath(); g.ellipse(X + dx, Y + dy, rx, ry, 0, 0, TAU); g.fill() }
+    o(3, 5, 45, 23, 'rgba(16,8,12,.5)'); o(0, 2, 43, 21, '#a99c8a'); o(0, 0, 43, 20.4, '#efe6d2'); o(0, 0.6, 40, 18.6, '#d8cbb4'); o(0, 1, 31, 13.6, '#8e3f1c'); o(0, 1.6, 30, 12.8, '#c8662a'); o(-5, -1, 17, 5.4, 'rgba(255,196,110,.55)'); o(9, 5, 3.4, 2, '#e9a24a'); o(-12, 4, 2.6, 1.6, '#f0b765'); o(3, -4, 2.2, 1.3, '#7d8f3c'); o(-20, 1, 2, 1.2, '#7d8f3c')
+    // a little steam
+    for (let i = 0; i < 3; i++) { const u = (this.t * 0.22 + i / 3) % 1, y = Y - 6 - u * 46, x = X - 12 + i * 12 + Math.sin(this.t * 1.1 + i * 2 + u * 5) * 5; g.strokeStyle = `rgba(255,236,210,${0.13 * Math.sin(u * Math.PI)})`; g.lineWidth = 7; g.lineCap = 'round'; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 5, y - 8, x, y - 17); g.stroke() }
+  }
+
+  table(g, sim, app, dt, a) {
+    if (this.nudged) this.nudged.t += dt
+    const T = sim.things; this.jolt = Math.max(0, this.jolt - dt * 2.4); const f = this.face, h = this.hands
+    this.plate(g)
+    if (!this.spoon) { line(g, [MID - 38, Yat(121) + 2, MID - 14, Yat(121) + 4], 2.4, '#6d6660'); line(g, [MID - 60, Yat(121) - 7, MID - 38, Yat(121) + 1], 2.2, '#d8d0c2') }
+    const mending = sim.end && !['take', 'open', 'play', 'stopped', 'hand'].includes(sim.end.step); const list = [], S = (y) => scaleAt(y)
+    for (const th of Object.values(T)) {
+      if (['none', 'held', 'eaten', 'lap'].includes(th.where) || (th.id === 'driver' && sim.end && sim.end.step === 'mend')) continue
+      let x = lerp(th.px ?? th.x, th.x, a), y = lerp(th.py ?? th.y, th.y, a); if (Math.abs(th.x - (th.px ?? th.x)) > 12) { x = th.x; y = th.y }
+      if (sim.held && sim.held.id === th.id && y < HERS.zone - 3 && app.aim) { x = app.aim.x; y = app.aim.y }
+      if (mending && th.id === 'driver') { x = 14; y = 106 } list.push({ y, th, x })
+    }
+    if (sim.end) { for (const q of list) if (q.th.id === 'box') q.gone = true }
+    list.sort((p, q) => q.y - p.y); let drawn = false
+    const his = () => { drawn = true
+      for (const s of [-1, 1]) if (this.held && !this.held.top && !this.held.over && s === -1) { const q = this.held; drawThing(g, q.id, q.X, q.Y, q.s, { size: q.size, tilt: q.tilt || 0, shade: 0 }); if (q.more) drawThing(g, q.id, q.more.X, q.more.Y, q.s, { size: q.size, shade: 0 }) }
+      if (this.box && sim.end) { const b = this.box; drawThing(g, 'box', b.X, b.Y, b.s, { open: b.open, shade: 0.5 }); if (b.open > 0.9) this.drum(g, b, sim.end) }
+      if (this.held && this.held.top && !this.held.over) { const q = this.held; drawThing(g, q.id, q.X, q.Y, q.s, { tilt: q.tilt, shade: 0 }) }
+      for (const s of [-1, 1]) { const q = h[s]; if (s === -1 && this.spoon) this.drawSpoon(g, q); this.dad.arm(g, f, s, { x: q.X, y: q.Y, z: q.z, a: q.a, pose: q.pose, size: q.size }) }
+      if (this.held && this.held.over) { const q = this.held; drawThing(g, q.id, q.X, q.Y, q.s, { tilt: q.tilt || 0, shade: 0 }) }
+      if (this.off > 0.05) this.offGlasses(g) }
+    for (const q of list) {
+      if (q.gone) continue; const th = q.th; if (!drawn && q.y < 97 && !(th.where === 'slide' && th.y > DAD.catchAt - 10) ) his()
+      if (sim.held && sim.held.id === th.id) continue
+      this.one(g, sim, th, q.x, q.y, S)
+    }
+    if (!drawn) his()
+    if (app.words !== 'x' && this.drops) this.wet(g, sim)
+    for (const s of [-1, 1]) if (s !== this.side) this.drawMine(g, s); this.drawMine(g, this.side || 1)
+    if (sim.held) { const q = list.find((o) => o.th.id === sim.held.id); if (q) this.one(g, sim, q.th, q.x, q.y, S, true) }
+    this.particles(g, dt)
+  }
+  one(g, sim, th, x, y, S, inHand) {
+    const s = S(y), X = Xat(x, y); let Y = Yat(y), tilt = 0; const deep = heightAt(sim.h, x, y)
+    th.seen = [X, Y]; if (inHand) { Y -= y < HERS.zone ? 4 : 1 } const v = Math.hypot(th.vx, th.vy); if (th.where === 'slide' && v > 1) tilt = clamp(th.vx * 0.0012, -0.1, 0.1) + Math.sin(this.t * 34) * Math.min(0.02, v * 0.0002)
+    const n = this.nudged; if (n && n.id === th.id && n.t < 0.5) { const q = Math.sin(Math.PI * Math.min(1, n.t / 0.42)); Y -= q * 13; tilt += Math.sin(n.t * 26) * 0.07 * (1 - n.t * 2) }
+    if (th.strain > sim.t) tilt += Math.sin(this.t * 60) * 0.03
+    drawThing(g, th.id, X, Y - deep * s * 0.2, s, { size: th.size, tilt, shade: inHand && y < HERS.zone ? 0.3 : 0.5 })
+    if (th.where === 'rest' || (th.where === 'slide' && th.path)) this.apron(g, sim, x, y, th)
+  }
+  // the snow in front of a thing hides its foot
+  apron(g, sim, x, y, th) {
+    const r = { box: 7, bread: 6, cup: 5, watch: 5.4, driver: 3.4 }[th.id] || 3.2; let most = 0; for (let u = -1; u <= 1; u++) most = Math.max(most, heightAt(sim.h, x + u * r * 0.6, y - r * 0.7 - 1)); if (most < 0.7) return
+    const s = scaleAt(y - r * 0.6), X0 = Xat(x - r - 1, y), X1 = Xat(x + r + 1, y), snow = this.snow, K = L.K; g.save(); g.beginPath(); g.moveTo(X0, Yat(y - r) + 8)
+    for (let q = 0; q <= 10; q++) { const u = -1 + q / 5, xx = x + u * (r + 1), yy = y - r * 0.75 * Math.sqrt(Math.max(0.05, 1 - u * u * 0.8)) - 0.6, hh = heightAt(sim.h, xx, yy); g.lineTo(Xat(xx, yy), Yat(yy) - (hh > 0.5 ? hh * scaleAt(yy) * L.tall : -6)) }
+    g.lineTo(X1, Yat(y - r) + 8); g.closePath(); g.clip(); for (const b of snow.bands) { const top = snow.top + b.y; if (top / K > Yat(y - r) + 10 || (top + b.c.height) / K < Yat(y) - 50) continue; g.drawImage(b.c, 0, top / K, b.c.width / K, b.c.height / K) } g.restore(); void s
+  }
+  drum(g, b, e) { // its pins go round while it plays; where it is broken they only tug
+    const k = b.s / 7.2, turn = e.step === 'play' || e.step === 'rest' ? e.t * 9 : e.step === 'stopped' ? Math.max(0, Math.sin(e.t * 11)) * 1.6 * Math.exp(-e.t * 1.1) : 0, r = dice(9); g.fillStyle = '#5b3a12'
+    for (let i = 0; i < 34; i++) { const x = -22 + r() * 44, y = (r() * 12 + turn) % 12; g.fillRect(b.X + x * k, b.Y + (-46 + y) * k, 1.5, 1.2) }
+  }
+  drawSpoon(g, q) { const { X, Y, full } = this.spoon, hx = q.X - Math.sin(q.a) * 40, hy = q.Y - q.z + Math.cos(q.a) * 40, a = Math.atan2(Y - hy, X - hx); line(g, [hx - Math.cos(a) * 6, hy - Math.sin(a) * 6, X, Y], 2.8, '#7a726a'); line(g, [hx - Math.cos(a) * 6, hy - Math.sin(a) * 6 - 0.7, X, Y - 0.7], 1.2, '#f3ead8'); g.fillStyle = '#8b8279'; g.beginPath(); g.ellipse(X + 3, Y + 1, 8, 4.6, a * 0.4, 0, TAU); g.fill(); g.fillStyle = full ? '#c8662a' : '#e6ddcc'; g.beginPath(); g.ellipse(X + 3, Y, 6.4, 3.2, a * 0.4, 0, TAU); g.fill() }
+  offGlasses(g) { const X = MID - 2, Y = this.dad.Y + 142 + Math.sin(this.t * 9) * 2; g.fillStyle = '#d9cdb8'; g.beginPath(); g.ellipse(X + 14, Y + 5, 20, 11, 0.3, 0, TAU); g.fill(); for (const s of [-1, 1]) { g.strokeStyle = '#d9ad5a'; g.lineWidth = 1.9; g.beginPath(); g.ellipse(X + s * 13, Y, 11.4, 9, 0, 0, TAU); g.stroke(); g.fillStyle = 'rgba(255,246,220,.28)'; g.fill() } }
+
+  particles(g, dt) {
+    for (const b of this.bits) {
+      if (b.note) { b.life -= dt; b.X += (b.vX + Math.sin(this.t * 3 + b.vX) * 8) * dt; b.Y += b.vY * dt; g.fillStyle = `rgba(255,226,150,${0.9 * smooth(0, 0.7, b.life)})`; g.beginPath(); g.arc(b.X, b.Y, b.r, 0, TAU); g.fill(); continue }
+      if (b.px) { b.life -= dt; b.vY += 240 * dt; b.Y += b.vY * dt; g.fillStyle = b.c === 2 ? '#2b1c18' : '#fffaf0'; g.beginPath(); g.arc(b.X, b.Y, b.r, 0, TAU); g.fill(); continue }
+      b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; b.vz -= 70 * dt; b.vx *= 1 - dt * 2; b.vy *= 1 - dt * 2
+      const s = scaleAt(clamp(b.y, 0, 139)), X = Xat(b.x, b.y), Y = Yat(b.y) - b.z * s * L.tall, warm = smooth(20, 100, b.y); g.fillStyle = b.c === 1 ? '#e2ab62' : `rgba(${lerp(190, 255, warm) | 0},${lerp(206, 226, warm) | 0},${lerp(240, 190, warm) | 0},.85)`; g.beginPath(); g.arc(X, Y, b.r * s, 0, TAU); g.fill()
+    }
+    this.bits = this.bits.filter((b) => (b.px ? b.life > 0 : b.z > 0))
+  }
+  spray(x, y, vx, vy, n) { for (let i = 0; i < n; i++) { const s = Math.random() < 0.5 ? -1 : 1, v = Math.hypot(vx, vy) || 1; this.bits.push({ x: x + (-vy / v) * s * 3 + (vx / v) * 2, y: y + (vx / v) * s * 3 + (vy / v) * 2, z: 4, vx: (-vy / v) * s * (8 + Math.random() * 16) + vx * 0.25, vy: (vx / v) * s * 10 + vy * (0.15 + Math.random() * 0.25), vz: 8 + Math.random() * 18, r: 0.14 + Math.random() * 0.3, c: 0 }) } if (this.bits.length > 160) this.bits.splice(0, this.bits.length - 160) }
+
+  // it snows, slowly and straight down, out of nothing
+  falling(g, sim, dt) {
+    const f = sim.falls[0]; if (f && f.t < f.time - 0.5) { this.owe = (this.owe || 0) + dt * 60; while (this.owe > 1) { this.owe--; const y = SNOW.nearFrom + Math.random() * 82, x = (Math.random() - 0.5) * 2 * (TABLE.half - 1); this.flakes.push({ x, y, z: 30 + Math.random() * 14, v: 13 + Math.random() * 6, r: 0.3 + Math.random() * 0.35, t: 0 }) } }
+    for (const q of this.flakes) { q.z -= q.v * dt; q.t += dt; const s = scaleAt(q.y), a = Math.min(1, q.t * 1.6) * 0.92, w = smooth(20, 100, q.y); g.fillStyle = `rgba(${lerp(200, 255, w) | 0},${lerp(214, 236, w) | 0},${lerp(244, 206, w) | 0},${a})`; g.beginPath(); g.arc(Xat(q.x, q.y), Yat(q.y) - q.z * s * L.tall, q.r * s, 0, TAU); g.fill() }
+    this.flakes = this.flakes.filter((q) => q.z > 1)
+  }
+  wet(g, sim) { for (const d of this.drops) { const h = heightAt(sim.h, d.x, d.y), a = (1 - smooth(0.02, 0.4, h)) * d.a; if (a < 0.03) continue; const X = Xat(d.x, d.y), Y = Yat(d.y), r = d.r * scaleAt(d.y); g.fillStyle = `rgba(20,10,8,${0.4 * a})`; g.beginPath(); g.ellipse(X, Y + r * 0.2, r * 1.1, r * 0.75, 0, 0, TAU); g.fill(); g.fillStyle = `rgba(255,214,150,${0.2 * a})`; g.beginPath(); g.ellipse(X, Y, r * 0.9, r * 0.55, 0, 0, TAU); g.fill(); g.fillStyle = `rgba(255,246,222,${0.9 * a})`; g.beginPath(); g.ellipse(X + r * 0.1, Y - r * 0.24, r * 0.28, r * 0.16, 0, 0, TAU); g.fill() } }
+  makeDrops() { const r = dice(21); this.drops = Array.from({ length: 34 }, () => ({ x: (r() - 0.5) * 50, y: 28 + r() * 74, r: 0.3 + r() * 0.75, a: 0.6 + r() * 0.4 })) }
+
+  // two opponents, face to face across the picture
+  fight(g, t) {
+    const H = L.H, inn = smooth(0, 0.22, t), out = smooth(1.75, 1.95, t), q = inn * (1 - out), cut = H * 0.45, sl = 58; if (q <= 0) return
+    const band = (top, c0, c1, draw) => { const dir = top ? -1 : 1, off = (1 - q) * W * 1.15 * dir; g.save(); g.translate(off, 0); g.beginPath(); if (top) { g.moveTo(0, cut - 152 + sl); g.lineTo(W, cut - 152 - sl * 0.1); g.lineTo(W, cut - 6 - sl); g.lineTo(0, cut - 6 + sl * 0.4) } else { g.moveTo(0, cut + 6 + sl * 0.4); g.lineTo(W, cut + 6 - sl); g.lineTo(W, cut + 160 - sl * 0.4); g.lineTo(0, cut + 160 + sl * 0.7) } g.closePath(); g.save(); g.clip(); const m = g.createLinearGradient(0, 0, W, 0); m.addColorStop(top ? 0 : 1, c0); m.addColorStop(top ? 1 : 0, c1); g.fillStyle = m; g.fillRect(-10, 0, W + 20, H)
+      for (let i = 0; i < 22; i++) { const y = ((i * 71) % 330) + cut - 170, x = ((i * 137 + t * 900 * -dir) % (W + 300) + W + 300) % (W + 300) - 150; line(g, [x, y, x + 120 + (i % 3) * 50, y - 26], 1.5 + (i % 3), top ? 'rgba(255,214,140,.2)' : 'rgba(180,214,255,.2)') } draw(); g.restore(); g.strokeStyle = top ? '#ffdf9c' : '#b9d6ff'; g.lineWidth = 2.5; g.stroke(); g.restore() }
+    g.fillStyle = `rgba(6,4,10,${0.72 * q})`; g.fillRect(0, 0, W, H)
+    band(true, '#3b120c', '#a34a18', () => { g.save(); g.translate(MID + 14 + t * 7, cut - 88); g.scale(2.55, 2.55); const f = { ...FACE, knit: 1.5, brow: -0.75, lids: 0.16, squint: 0.7, gy: 0.75, gx: -0.1 }, d = this.dad, X = d.X, Y = d.Y; d.X = 0; d.Y = 0; d.face(g, f, 1); d.X = X; d.Y = Y; g.restore() })
+    band(false, '#0b1832', '#2f5c96', () => { g.drawImage(this.her, MID - 158 - t * 7, cut - 86, 330, 438) })
+    if (t < 0.18) { g.fillStyle = `rgba(255,248,226,${1 - t / 0.18})`; g.fillRect(0, 0, W, H) }
+  }
+
+  // ---- over the picture: words, the finger that shows, the mark in the corner ---------------------------------------
+  overlay(g, sim, app, dt) {
+    for (const m of this.marks) { m.t += dt; const q = m.t / 0.5; if (q < 1) { g.strokeStyle = `rgba(255,244,220,${0.5 * (1 - q)})`; g.lineWidth = 2; g.beginPath(); g.arc(m.X, m.Y, 26 + q * 22, 0, TAU); g.stroke() } } this.marks = this.marks.filter((m) => m.t < 0.5)
+    if (app.hint) this.finger(g, app.hint)
+    if (this.words) this.speech(g, sim, app, dt)
+    if (app.mark) { g.fillStyle = 'rgba(240,228,207,.5)'; for (const y of [0, 6, 12]) g.fillRect(W - 46, 24 + y, 17, 2) }
+    if (app.dark > 0) { g.fillStyle = `rgba(8,6,10,${app.dark})`; g.fillRect(0, 0, W, L.H) }
+  }
+  speech(g, sim, app, dt) {
+    const d = sim.dad; if (d.line !== this.say.text) { this.say = { text: d.line, a: 0 }; if (d.line) this.saidAt = this.t }
+    if (!d.line || (app.intro && app.intro.step !== 'soup')) return
+    const last = sim.end && (sim.end.step === 'say' || sim.end.step === 'over'), age = sim.t - d.lineAt, a = last ? smooth(0, 0.5, age) : Math.min(smooth(0, 0.12, age), 1 - smooth(d.lineTime + 1.6, d.lineTime + 2.4, age)); if (a <= 0) return
+    g.textBaseline = 'alphabetic'
+    if (last) { const size = 27, rows = this.wrap(g, d.line, `${size}px ${FONT}`, 268), y0 = this.wood(); const q = g.createRadialGradient(MID, y0 + 40, 20, MID, y0 + 40, 250); q.addColorStop(0, `rgba(14,8,12,${0.66 * a})`); q.addColorStop(1, 'rgba(14,8,12,0)'); g.fillStyle = q; g.fillRect(0, y0 - 220, W, 520); g.textAlign = 'center'; g.fillStyle = rgb([255, 240, 214], a); rows.forEach((r, i) => g.fillText(r, MID, y0 + i * 37)) }
+    else { const rows = this.wrap(g, d.line, `23px ${FONT}`, 122), X = 270, Y = this.dad.Y - 22 - (rows.length - 1) * 13; g.textAlign = 'left'; g.shadowColor = 'rgba(8,4,4,.95)'; g.shadowBlur = 9 * L.K; g.fillStyle = rgb([255, 238, 208], a); rows.forEach((r, i) => { g.fillText(r, X, Y + i * 27); g.fillText(r, X, Y + i * 27) }); g.shadowBlur = 0 }
+  }
+  wrap(g, text, font, w) { g.font = font; const rows = []; let row = ''; for (const q of text.split(' ')) { const n = row ? row + ' ' + q : q; if (g.measureText(n).width > w && row) { rows.push(row); row = q } else row = n } rows.push(row); return rows }
+  // the finger that shows what is meant, in the place where it is meant
+  finger(g, h) {
+    const u = (h.t % h.time) / h.time; let X = h.X, Y = h.Y, press = 1, a = 1
+    if (h.kind === 'push') { const go = smooth(0.32, 0.62, u); Y = h.Y - go * h.far; press = smooth(0.1, 0.24, u) * (1 - smooth(0.56, 0.68, u)); a = smooth(0, 0.14, u) * (1 - smooth(0.66, 0.86, u)); if (go > 0.02) { const q = g.createLinearGradient(0, h.Y, 0, Y); q.addColorStop(0, 'rgba(255,246,222,0)'); q.addColorStop(1, `rgba(255,246,222,${0.5 * a})`); g.strokeStyle = q; g.lineWidth = 20; g.lineCap = 'round'; g.beginPath(); g.moveTo(X, h.Y); g.lineTo(X, Y); g.stroke() } }
+    else { Y += h.kind === 'stop' ? 22 : 0; press = smooth(0.2, 0.42, u) * (1 - smooth(0.76, 0.92, u)); a = 0.35 + 0.65 * smooth(0, 0.3, u) * (1 - smooth(0.85, 1, u)) }
+    a *= h.a ?? 1; const lift = (1 - press) * 16
+    g.save(); g.translate(X, Y); if (press > 0.05) { g.strokeStyle = `rgba(255,246,222,${0.85 * press * a})`; g.lineWidth = 2.4; g.beginPath(); g.ellipse(0, 0, 25 + press * 6, 21 + press * 5, 0, 0, TAU); g.stroke(); if (h.kind === 'stop') { g.lineWidth = 5; g.lineCap = 'round'; g.beginPath(); g.arc(0, 10, 46, -Math.PI * 0.76, -Math.PI * 0.24); g.stroke() } }
+    g.translate(lift * 0.5, lift); g.rotate(-0.28); g.globalAlpha = a * 0.92; g.fillStyle = 'rgba(30,18,26,.35)'; g.beginPath(); g.roundRect(-13 + lift * 0.3, -10 + lift * 0.4, 32, 96, 16); g.fill()
+    const q = g.createLinearGradient(-16, 0, 16, 0); q.addColorStop(0, '#fff6e2'); q.addColorStop(1, '#e8cfae'); g.fillStyle = q; g.beginPath(); g.roundRect(-16, -15, 32, 92, 16); g.fill(); g.strokeStyle = 'rgba(90,52,42,.55)'; g.lineWidth = 1.6; g.stroke(); g.fillStyle = 'rgba(255,255,255,.75)'; g.beginPath(); g.ellipse(0, -2, 9.4, 10.6, 0, 0, TAU); g.fill(); g.strokeStyle = 'rgba(150,100,80,.4)'; g.lineWidth = 1; g.stroke(); line(g, [-9, 25, 0, 27, 9, 25], 1.2, 'rgba(120,76,60,.4)'); g.restore()
+  }
+}
+
+return {View}
+})()
+M['main.js'] = (() => {
+const { HERS, PUSH, STEP } = M['constants.js']
+const { L, W, Xat, Yat, layout, scaleAt, tableAt } = M['layout.js']
+const { SLOT, Sim } = M['sim.js']
+const { Sound } = M['sound.js']
+const { clamp, lerp, smooth } = M['snow.js']
+const { View } = M['view.js']
+// The game: touches in, steps of the rules, pictures out; the opening, the hints, the page to rest on, and what is remembered.
+
+
+
+
+
+
+
+const KEY = 'pass-the-salt', $ = (id) => document.getElementById(id), canvas = $('c'), stage = $('stage'), pageEl = $('page'), g = canvas.getContext('2d', { alpha: false })
+const query = new URLSearchParams(location.search)
+const store = { get(k) { try { return localStorage.getItem(KEY + '.' + k) } catch { return null } }, set(k, v) { try { localStorage.setItem(KEY + '.' + k, v) } catch { /* then it is not remembered */ } }, del(k) { try { localStorage.removeItem(KEY + '.' + k) } catch { /* nothing there */ } } }
+const app = { version: query.get('version') === 'b' ? 'b' : query.get('version') === 'a' ? 'a' : store.get('version') === 'b' ? 'b' : 'a', intro: null, near: 0, dark: 0, thumb: null, aim: null, hint: null, mark: false, paused: false, vibrate: store.get('vibrate') !== 'off', sound: store.get('sound') !== 'off', wordless: query.has('wordless'), idle: 0, seenPush: 0, seenStop: 0, overAt: 0 }
+const sound = new Sound(app.sound)
+let sim, view, scale = 1
+
+// ---- the size of the picture --------------------------------------------------------------------------------------
+function fit() {
+  const w = innerWidth || 412, h = innerHeight || 839, tall = clamp(h / w, 839 / 412 - 0.17, 940 / 412), wide = Math.min(w, h / tall), H = Math.round(W * tall); scale = wide / W
+  stage.style.width = wide + 'px'; stage.style.height = wide * tall + 'px'
+  const K = clamp(Math.round(scale * (devicePixelRatio || 1) * 4) / 4, 1.5, 2)
+  if (view && L.H === H && L.K === K) return
+  layout(H, K); canvas.width = Math.round(W * K); canvas.height = Math.round(H * K); const old = view; view = new View(); view.words = !app.wordless; if (old) { view.face = old.face; view.t = old.t } if (sim) { sim.all = true; if (sim.end) view.makeDrops() }
+}
+
+// ---- what is remembered -------------------------------------------------------------------------------------------
+function begin(version, fresh) {
+  sim = null; const old = fresh ? null : store.get('evening.' + version)
+  if (old) try { sim = Sim.load(old) } catch { sim = null }
+  sim ??= new Sim(version, (Date.now() & 0xffffff) | 1); sim.all = true; app.version = version; app.hint = null; app.thumb = null; app.aim = null; app.overAt = 0; if (view) { view.bits = []; view.flakes = []; view.box = null; view.held = null; view.drops = null; if (sim.end) view.makeDrops() }
+}
+function save() { if (!sim) return; store.set('evening.' + app.version, sim.save()); store.set('version', app.version) }
+
+// ---- the opening --------------------------------------------------------------------------------------------------
+const FIGHT = 2, SOUP = 2.2
+function openAgain() { app.intro = { step: 'house', t: 0, going: 0 }; app.near = 0; app.dark = 0; app.sip = undefined }
+function stepIntro(dt) {
+  const q = app.intro; q.t += dt
+  // whoever sees it for the first time sees each picture long enough, however quickly he taps; the tap is kept until then
+  if (q.want && !q.going && q.t >= (store.get('opened') ? 0.1 : 1.5)) { q.want = false; q.going = 0.0001 }
+  if (q.step === 'house') { if (q.going) { q.going += dt; app.near = smooth(0, 0.75, q.going); if (q.going >= 0.75) { q.step = 'window'; q.t = 0; q.going = 0; q.want = false; app.near = 1 } } }
+  else if (q.step === 'window') { if (q.t > 2 && !q.going) q.going = 0.0001 // it goes on by itself: nothing is asked here
+    if (q.going) { q.going += dt; app.near = 1 + 1.5 * smooth(0, 0.8, q.going) ** 1.4; app.dark = smooth(0.35, 0.75, q.going); if (q.going >= 0.8) { q.step = 'seat'; q.t = 0; q.going = 0; q.want = false } } }
+  else if (q.step === 'seat') { app.dark = 1 - smooth(0, 0.5, q.t); if (q.going) { q.step = 'fight'; q.t = 0; q.going = 0; app.dark = 0; view.flare = 1.4; sound.play('chord') } }
+  else if (q.step === 'fight') { if (q.t >= FIGHT) { q.step = 'soup'; q.t = 0; app.sip = 0 } }
+  else if (q.step === 'soup') { app.sip = 0.55 + q.t; if (!q.slurped && q.t > 0.55) { q.slurped = true; sound.play('slurp') } if (q.t > SOUP) { app.intro = null; app.sip = undefined; store.set('opened', '1') } }
+}
+
+// ---- touches ------------------------------------------------------------------------------------------------------
+const place = (e) => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * L.H] }
+let finger = null; const others = new Set() // the one touch that counts, and the rest
+const buzz = (ms) => { if (app.vibrate && navigator.vibrate) try { navigator.vibrate(ms) } catch { /* no matter */ } }
+
+// what the thumb at (X, Y) means: the nearest thing she can take
+function near(X, Y) {
+  let best = null, least = 1e9; const all = Object.values(sim.things).filter((q) => sim.canTake(q)), alone = all.length === 1 && !sim.pushes
+  for (const q of all) { const s = scaleAt(q.y), moving = q.where === 'slide', d = Math.hypot(Xat(q.x, q.y) - X, (Yat(q.y) - 2 * s - Y) * 0.9) - (moving ? 40 : { bread: 26, box: 30, cup: 12, watch: 14 }[q.id] || 6); if (d < least) { least = d; best = q } }
+  if (!best) return null; if (alone || sim.wait === best.id) return Y > L.H * 0.42 ? best : null
+  if (sim.end) return least < 60 && !Object.values(sim.things).some((q) => q !== best && q.where === 'slot' && Math.hypot(Xat(q.x, q.y) - X, Yat(q.y) - Y) < 34) ? best : null
+  return least < 34 ? best : null
+}
+// "Begin again" under the last sentence: only a tap that begins on the words and stays where it is counts, no swipe, not even one that comes back, and only once they could be read. The finished table is his to look at and to touch
+const AGAIN = { up: 112, w: 66, h: 20, slack: 10, wait: 0.7, still: 16 }, onAgain = (X, Y) => Math.abs(X - W / 2) < AGAIN.w + AGAIN.slack && Math.abs(Y - view.wood() - AGAIN.up) < AGAIN.h + AGAIN.slack
+function down(e) {
+  if (app.paused) return; e.preventDefault?.()
+  if (finger) { others.add(e.pointerId); cancel(); return }
+  if (others.size) { others.add(e.pointerId); return }
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  const [X, Y] = place(e); finger = { id: e.pointerId, X, Y, X0: X, Y0: Y, t0: performance.now(), way: [[performance.now(), X, Y]], mark: X > W - 72 && Y < 62 }; try { canvas.setPointerCapture(e.pointerId) } catch { /* a touch that is already gone */ }
+  app.idle = 0; app.wake = true; if (finger.mark) return
+  view.touched(X, Y); if (app.overAt && !app.intro) { finger.again = view.t > app.overAt + AGAIN.wait && onAgain(X, Y); if (!finger.again) sound.play('touch') } if (app.intro || app.overAt) return
+  app.thumb = { X, Y, X0: X, kind: 'none' }
+  const th = near(X, Y), was = th && th.where
+  if (th && sim.take(th.id)) { app.from = [X, Y]; finger.caught = was === 'slide'; const s = scaleAt(th.y); finger.id2 = th.id; finger.ox = Xat(th.x, th.y) - X; finger.oy = Yat(th.y) - Y; finger.lift = 0; app.thumb.kind = 'thing'; aim(0, 0); void s }
+  else if (sim.version === 'b' && !sim.end) { const [x, y] = tableAt(X, Y); if (y > 0 && y < 120 && Math.abs(x) < 32) { sim.lay(x, y); app.thumb.kind = 'hand' } }
+  if (app.thumb.kind === 'none') { sound.play('touch'); const [x, y] = tableAt(X, Y); if (y > 2 && y < 118) view.puff(clamp(x, -28, 28), y, 5, 8) }
+}
+// where the thing in her hand should be: where the thumb is, and a little ahead of it, so that it is seen
+function aim(vX, vY) {
+  const f = finger; if (!f || !sim.held) return
+  f.lift = Math.min(26, Math.hypot(f.X - f.X0, f.Y - f.Y0) * 0.5); const X = f.X + f.ox, Y = f.Y + f.oy - f.lift, [x, y] = tableAt(X, Y), [x2, y2] = tableAt(X + vX * 0.01, Y + vY * 0.01); app.aim = { x: clamp(x, -26, 26), y: clamp(y, 1, 120) }; sim.hold(x, y, (x2 - x) / 0.01, (y2 - y) / 0.01)
+}
+// how fast the thumb goes, in points a second, from the last few hundredths of a second
+function pace(f, now) {
+  const w = f.way, last = w[w.length - 1]; if (now - last[0] > 90) return [0, 0] // it had come to rest
+  let i = w.length - 1; while (i > 0 && last[0] - w[i][0] < 45) i--; const dt = Math.max(12, last[0] - w[i][0]); return [((last[1] - w[i][1]) / dt) * 1000, ((last[2] - w[i][2]) / dt) * 1000]
+}
+function move(e) {
+  const f = finger; if (!f || e.pointerId !== f.id) return; const [X, Y] = place(e), now = performance.now(); f.X = X; f.Y = Y; if (Math.hypot(X - f.X0, Y - f.Y0) > AGAIN.still) f.again = false; const l = f.way[f.way.length - 1]; if (now - l[0] < 1) { l[1] = X; l[2] = Y; if (f.way.length === 1) f.way.unshift([f.t0 - 8, f.X0, f.Y0]) } else f.way.push([now, X, Y]); if (f.way.length > 40) f.way.shift()
+  if (!app.thumb) return; app.thumb.X = X; app.thumb.Y = Y
+  if (sim.held) aim(...pace(f, now)); else if (sim.hand) sim.moveHand(...tableAt(X, Y))
+}
+const X1 = (f) => f.X - f.X0, Y1 = (f) => f.Y - f.Y0
+function wake() { const had = sound.awake; sound.wake(); if (!had && sound.awake) sound.join(sim) }
+function up(e) {
+  wake(); if (others.delete(e.pointerId)) return
+  const f = finger; if (!f || e.pointerId !== f.id) return; if (!app.paused) move(e); finger = null
+  if (app.paused) return
+  if (f.mark) { if (f.X > W - 90 && f.Y < 90) pause(true); return }
+  if (app.intro) { if (!app.intro.going && (app.intro.step === 'house' || app.intro.step === 'window' || app.intro.step === 'seat') && !app.intro.want) app.intro.want = true; return }
+  if (app.overAt && sim.end && sim.end.step === 'over') { if (f.again && onAgain(f.X, f.Y)) { begin(app.version, true); store.del('evening.' + app.version); openAgain() } return }
+  // a tap on something that wants to be pushed: it gives a little and comes back, and the finger shows what else can be done with it
+  if (sim.held && Math.hypot(X1(f), Y1(f)) < 12 && !f.caught) { const q = sim.things[sim.held.id]; view.nudge(q.id); sound.play('nudge'); buzz(8); app.hint = { kind: 'push', X: Xat(q.x, q.y), Y: Yat(q.y) - 4, far: 150, key: 'tap', time: 1.9, t: 0.35, a: 1, flash: 1.3 } }
+  if (sim.held) { const [vX, vY] = pace(f, performance.now()); aim(vX, vY); if (sim.held) sim.release(sim.held.vx, sim.held.vy) }
+  sim.lift(); app.thumb = null; app.aim = null
+}
+// taken away: a second finger, another app, the edge of the glass. Nothing is decided
+function cancel() { finger = null; app.thumb = null; app.aim = null; sim.drop() }
+function gone(e) { others.delete(e.pointerId); if (finger && e.pointerId === finger.id) cancel() }
+canvas.addEventListener('pointerdown', down); canvas.addEventListener('pointermove', move); canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', gone)
+for (const n of ['contextmenu', 'selectstart', 'dragstart', 'gesturestart']) addEventListener(n, (e) => e.preventDefault()); addEventListener('touchmove', (e) => e.preventDefault(), { passive: false }); addEventListener('touchstart', (e) => { if (e.target === canvas) e.preventDefault() }, { passive: false })
+
+// ---- the page to rest on ------------------------------------------------------------------------------------------
+function pause(on) {
+  if (on === app.paused) return; if (on) { cancel(); others.clear() } app.paused = on; pageEl.className = on ? 'on' : ''; sound.hush(on); if (on) { rows(); save() }
+}
+function rows() {
+  const other = app.version === 'a' ? 'b' : 'a', R = [
+    ['Go on', '', () => pause(false)], ['Begin again', '', () => { store.del('evening.' + app.version); begin(app.version, true); pause(false); app.intro = null; app.sip = undefined; app.dark = 0 }], ['See the opening again', '', () => { pause(false); openAgain() }],
+    ['Sound', app.sound ? 'on' : 'off', () => { app.sound = !app.sound; store.set('sound', app.sound ? 'on' : 'off'); sound.on(app.sound); rows() }], ['Vibration', app.vibrate ? 'on' : 'off', () => { app.vibrate = !app.vibrate; store.set('vibrate', app.vibrate ? 'on' : 'off'); buzz(12); rows() }],
+    [other === 'b' ? 'Other version: a hand on the table' : 'First version: only pushing', '', () => { save(); begin(other); save(); try { const u = new URL(location.href); u.searchParams.delete('version'); history.replaceState(null, '', u) } catch { /* from disk it may not */ } pause(false) }],
+  ]
+  pageEl.replaceChildren(); const h = document.createElement('h1'); h.textContent = 'Pass the Salt'; pageEl.append(h)
+  for (const [a, b, f] of R) { const q = document.createElement('button'); q.textContent = a; const s = document.createElement('span'); s.textContent = b; q.append(s); let at = null; q.addEventListener('pointerdown', (e) => { at = e.pointerId }); q.addEventListener('pointerup', (e) => { sound.wake(); if (at === e.pointerId) { at = null; f() } }); q.addEventListener('pointercancel', () => { at = null }); pageEl.append(q) }
+}
+
+// ---- the finger that shows ----------------------------------------------------------------------------------------
+// The first two times it waits as long as he likes. Whoever is quicker than it still sees it, already pressed, for most of a second.
+function hints(dt) {
+  const L2 = sim.learnt; let want = null
+  if (app.intro) { const s = app.intro.step; if (!app.intro.going && !app.intro.want && app.intro.t > 0.7) { if (s === 'house') want = { kind: 'tap', X: 206, Y: 500 + view.house.dy, key: 'h' }; else if (s === 'seat' && app.intro.t > 1.5) want = { kind: 'tap', X: 206, Y: 560 + view.house.dy, key: s } } }
+  else if (sim.end) { const d = sim.things.driver; if (sim.end.step === 'hand' && sim.end.t > 1.4 && !sim.held && d.where === 'slot') want = { kind: 'push', X: Xat(d.x, d.y), Y: Yat(d.y) - 4, far: 170, key: 'end' } }
+  else if (sim.wait) { const q = sim.things[sim.wait]; want = { kind: 'stop', X: Xat(q.x, q.y), Y: Yat(q.y) + 4, key: 'stop' } }
+  else if (!sim.held && !finger && L2.push < 2 && !sim.busy()) { const id = L2.push === 0 ? 'salt' : sim.things.bread.where === 'slot' ? 'bread' : null, q = id && sim.things[id]; if (q && q.where === 'slot') want = { kind: 'push', X: Xat(q.x, q.y), Y: Yat(q.y) - 4, far: 190, key: id } }
+  else if (sim.version === 'b' && !store.get('laid') && !sim.busy() && !sim.held && !finger && sim.things.watch.where === 'slot' && sim.pushes >= 2) want = { kind: 'tap', X: Xat(8, 48), Y: Yat(48), key: 'lay', slow: true }
+  const h = app.hint; if (h && h.flash > 0) { h.flash -= dt; h.t = Math.min(h.t + dt, h.time * (h.kind === 'push' ? 0.8 : 0.7)); h.a = Math.min(1, h.flash * 4); if (h.flash > 0) return; app.hint = null; return }
+  if (want && (!h || h.key !== want.key)) app.hint = { ...want, t: 0, a: 0, time: want.kind === 'push' ? 1.9 : want.slow ? 3 : 1.5 }
+  else if (want) { Object.assign(h, want); h.t += dt; h.a = Math.min(1, h.a + dt * 6) }
+  else if (h) { h.a -= dt * (finger ? 2.2 : 5); h.t = h.kind !== 'push' ? h.time * 0.6 : h.t; if (h.a <= 0) app.hint = null }
+}
+
+// ---- time ---------------------------------------------------------------------------------------------------------
+let last = 0, owed = 0
+function heard(e) {
+  view.heard(e, sim); sound.event(e, sim)
+  // quicker than the hint: he still sees it, already pressed
+  if (((e.type === 'pushed' && sim.learnt.push <= 2 && e.from !== undefined) || (e.type === 'stopped' && sim.learnt.stop <= 2)) && !sim.end && (!app.hint || (app.hint.a < 0.5 && !app.hint.flash))) app.hint = e.type === 'pushed' ? { kind: 'push', X: e.from[0], Y: e.from[1], far: 190, key: 'seen', time: 1.9, t: 0.5, a: 1, flash: 0.9 } : { kind: 'stop', X: Xat(e.x, e.y), Y: Yat(e.y), key: 'seen', time: 1.5, t: 0.6, a: 1, flash: 0.9 }
+  if (e.type === 'arrived') buzz(12); if (e.type === 'stopped') buzz(10); if (e.type === 'clink') buzz(18); if (e.type === 'stuck' && e.heavy) buzz(14)
+  if (e.type === 'laidhand') store.set('laid', '1')
+  if (e.type === 'end' && (e.step === 'rest' || e.step === 'mend')) view.makeDrops()
+  if (['arrived', 'stuck', 'laid', 'put', 'end', 'placed', 'act', 'stopped'].includes(e.type)) saveSoon = 0.4
+}
+let saveSoon = 0
+function frame(now) {
+  requestAnimationFrame(frame); const dt = clamp((now - last) / 1000, 0, 0.05); last = now
+  if (app.paused) return
+  if (app.intro) stepIntro(dt)
+  const still = app.intro
+  if (!still) sim.start(); if (!still) { owed += dt; let n = 0; while (owed >= STEP && n++ < 8) { owed -= STEP; for (const q of Object.values(sim.things)) { q.px = q.x; q.py = q.y } sim.step() } if (n >= 8) owed = 0 }
+  for (const e of sim.events) { if (e.type === 'pushed') e.from = app.from; heard(e) } sim.events.length = 0
+  for (const q of Object.values(sim.things)) if (q.where === 'slide') { const v = Math.hypot(q.vx, q.vy); if ((q.load || (q.path ? 60 : 0)) > 20 && v > 14 && Math.random() < dt * v * 0.7) view.spray(q.x, q.y, q.vx, q.vy, 1) }
+  view.flare *= Math.exp(-dt * 2.6); app.held = sim.held ? 1 : 0; hints(dt); app.mark = !app.intro || app.intro.step !== 'fight'
+  if (sim.end && sim.end.step === 'over' && !app.intro) { app.idle += dt; if (finger) app.idle = 0; if (!app.overAt && sim.end.t > 3 && app.idle > 1) app.overAt = view.t + 0.05 }
+  sound.tell(sim, app); view.draw(g, sim, app, dt, clamp(owed / STEP, 0, 1)); if (app.wake) { app.wake = false; wake() } // the picture has answered; opened from the home screen, the game may sound already while the thumb is down
+  if (app.overAt && view.t > app.overAt && !app.wordless) { const a = smooth(0, 0.8, view.t - app.overAt) * 0.75; g.setTransform(L.K, 0, 0, L.K, 0, 0); g.textAlign = 'center'; g.font = "18px Georgia, 'Noto Serif', serif"; const on = finger && finger.again && onAgain(finger.X, finger.Y), y = view.wood() + AGAIN.up; g.beginPath(); g.roundRect(W / 2 - AGAIN.w, y - AGAIN.h, AGAIN.w * 2, AGAIN.h * 2, AGAIN.h); if (on) { g.fillStyle = `rgba(240,228,207,${a * 0.22})`; g.fill() } g.lineWidth = 1.2; g.strokeStyle = `rgba(240,228,207,${a * (on ? 1 : 0.5)})`; g.stroke(); g.fillStyle = `rgba(240,228,207,${on ? 1 : a})`; g.fillText('Begin again', W / 2, y + 6) }
+  if (saveSoon > 0 && (saveSoon -= dt) <= 0) save()
+}
+addEventListener('pagehide', save); document.addEventListener('visibilitychange', () => { if (document.hidden) { cancel(); others.clear(); save(); sound.hush(true) } else { last = performance.now(); sound.hush(app.paused) } }); addEventListener('blur', () => { if (finger) cancel(); others.clear() }); addEventListener('resize', fit)
+fit(); begin(app.version); if (!store.get('opened')) openAgain()
+requestAnimationFrame((t) => { last = t; frame(t) }); setTimeout(() => sound.make(), 60)
+if (query.has('look')) window.GAME = { app, get sim() { return sim }, get view() { return view }, sound, Sim, begin, L }
+void lerp; void HERS; void PUSH; void SLOT
+
+return {}
+})()
+</script>
+</body>
+</html>
