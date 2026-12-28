@@ -3825,7 +3825,7 @@ class Sound {
     this.dark = 0
     this.come = 1 // less while the opening seen again turns into his evening
   }
-  // Called when a finger lifts: the first moment the browser allows it.
+  // Called when a finger comes down and when it lifts: in a page the lift is the first moment the browser allows it.
   wake() {
     if (this.failed) return
     try {
@@ -4380,7 +4380,7 @@ addEventListener('pointerdown', (e) => {
   }
   thumb = { id: e.pointerId, ...point(e) }
   sim.down(thumb.x, thumb.y)
-  if (e.pointerType === 'mouse') sound.wake()
+  setTimeout(() => !paused && sound.wake(), 40) // first the night, then its sound: on the home screen it may start with the press, in a page it waits for the lift
   owed = Math.max(owed, K.STEP) // the very next picture shows it
 }, { passive: false })
 addEventListener('pointermove', (e) => {
