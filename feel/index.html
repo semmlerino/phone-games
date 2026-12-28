@@ -974,7 +974,7 @@ function makeSound(now) {
   const shake = (ms) => { if (buzzOn && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) attempt(() => navigator.vibrate(ms)); };
   return {
     get state() { return dead ? 'dead' : ctx ? ctx.state : 'none'; },
-    // only a lifted finger may start a sound
+    // from a finger that comes down or lifts: in a page only the lift may start a sound
     wake() { if (dead) return; attempt(() => { if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) { dead = true; return; } try { ctx = new C({ latencyHint: 'interactive' }); voice = makeVoice(ctx); } catch { dead = true; ctx = null; voice = null; return; } } if (ctx.state !== 'running') ctx.resume().catch(() => {}); }); },
     set(sound, buzz) { on = sound; buzzOn = buzz; if (voice) attempt(() => { voice.out.gain.setTargetAtTime(on ? 0.9 : 0, ctx.currentTime, 0.02); }); if (!buzz && navigator.vibrate) attempt(() => navigator.vibrate(0)); },
     hush(quiet) { if (voice) attempt(() => { voice.steel(ctx.currentTime, 0, 0); (quiet ? ctx.suspend() : ctx.resume()).catch(() => {}); }); },
@@ -1099,7 +1099,7 @@ function rows() {
   row(kept.b ? 'The first version: go round yourself' : 'The other version: push or give way', () => { change(!kept.b); keep(); start(); pause(false); });
 }
 mark.addEventListener('pointerup', () => pause(true)); // not click: that never comes from a second finger while the thumb is down
-window.addEventListener('pointerup', () => sound.wake(), true);
+for (const n of ['pointerdown', 'pointerup']) window.addEventListener(n, () => sound.wake(), true); // on the home screen sound may start with the press; in a page it waits for the lift
 document.addEventListener('visibilitychange', () => { if (!paused) sound.hush(document.hidden); });
 window.addEventListener('resize', fit);
 
