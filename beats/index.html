@@ -1292,7 +1292,7 @@ const wanted = [...new Set([...BASS.calm, ...BASS.wild])].flatMap((m) => [['t' +
 const soundTodo = () => { const w = wanted.shift(); if (w) try { samples[w[0]] = w[1](); } catch { /* silence, then */ } return !!w; };
 
 const sound = { ctx: null, on: true, out: null, heard: 0, failed: false, buffers: {}, step: 0 };
-function wake() { // called when a finger lifts: only then is a browser willing
+function wake() { // called when a finger comes down and when it lifts: in a page a browser is only willing at the lift
   if (sound.failed || !sound.on) return;
   try {
     if (!sound.ctx) { const A = window.AudioContext || window.webkitAudioContext; if (!A) { sound.failed = true; return; } sound.ctx = new A({ latencyHint: 'interactive' }); const c = sound.ctx.createDynamicsCompressor(), v = sound.ctx.createGain(); c.threshold.value = -14; c.ratio.value = 4; v.gain.value = 0.85; v.connect(c); c.connect(sound.ctx.destination); sound.out = v; }
@@ -1369,6 +1369,7 @@ addEventListener('pointerdown', (e) => {
   if (s.place === 'night.end') { if (again >= 1) { thumb.used = true; begin(true); } return; }
   if (resting) { resting = false; s.heart.run = []; s.heart.at = -9; } // no pair with a touch from before the rest
   touch(s); drain(); // the beat is there before the next picture is drawn
+  wake(); // on the home screen sound may start with the press; in a page it waits for the lift
 }, { passive: false });
 function stopTouch() { if (!thumb) return; if (!thumb.mark) cancel(s); thumb = { ...thumb, gone: true }; }
 addEventListener('pointerup', (e) => { wake(); if (!thumb || e.pointerId !== thumb.id) return; const q = thumb; thumb = null; lastTouch = now; if (q.gone || q.used) return; if (q.mark) { if (onMark(spot(e))) openPause(); return; } lift(s); drain(); });
