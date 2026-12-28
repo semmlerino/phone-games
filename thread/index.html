@@ -1728,7 +1728,7 @@ function samples(rate) {
 
 class Sound {
   constructor(on) { this.on = on; this.last = 0; this.next = 0 }
-  wake() { // only from a finger that lifts
+  wake() { // from a finger that comes down or lifts
     try {
       if (!this.ctx) {
         const A = window.AudioContext || window.webkitAudioContext
@@ -1847,6 +1847,7 @@ el.addEventListener('pointerdown', (e) => {
   inCorner = corner(p) || free // at the very end any fresh touch opens the page
   quiet = performance.now()
   if (!inCorner) { sim.down(...p); heard() }
+  sound.wake() // on the home screen sound may start with the press; in a page it waits for the lift
 })
 el.addEventListener('pointermove', (e) => { if (e.pointerId === finger && !inCorner) { sim.move(...at(e)); heard() } })
 function lifted(e, taken) {
