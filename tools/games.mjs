@@ -29,6 +29,8 @@ export const GAMES = [
     tap: [206, 540], started: () => window.__game.sound === 'running' },
   { id: 'beats', name: 'Between Beats', short: 'Between Beats', from: 'BetweenBeats', page: 'BetweenBeats.html', color: '#1a080d', orientation: 'portrait', display: 'fullscreen', line: 'You are the heart of an old knight, and he takes every beat for a feeling. Held upright.',
     tap: [206, 660], started: () => /"place":"(?!open\.rest")/.test(localStorage.getItem('betweenbeats.game.a')) },
+  { id: 'salt', name: 'Pass the Salt', short: 'Pass the Salt', from: 'PassTheSalt', page: 'PassTheSalt.html', color: '#0b0910', orientation: 'portrait', display: 'fullscreen', line: 'A father, a daughter and twenty-three years of silence, and one begins with the salt. Held upright.',
+    tap: [206, 560], started: null, plays: () => localStorage.getItem('pass-the-salt.opened') === '1' },
 ]
 export const screenOf = (g) => (g.orientation === 'portrait' ? { width: 412, height: 915 } : { width: 915, height: 412 })
 export const tapOf = (g) => g.tap || [450, 200]
