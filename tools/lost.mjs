@@ -32,7 +32,7 @@ const lose = async (g) => {
     await page.goto(`http://127.0.0.1:${server.address().port}/${id}/`); await page.waitForTimeout(2000)
     if (g.press) await page.locator(g.press).dispatchEvent('click'); else { const [x, y] = tapOf(g); await page.touchscreen.tap(x, y); await page.waitForTimeout(700); await page.touchscreen.tap(x, y + 50) }
     // lost at the title or while something is told, the pictures of the game itself would not have been tried
-    const plays = g.plays || g.started; for (let n = 0; g.plays && n < 8 && !(await page.evaluate(plays)); n++) { await page.waitForTimeout(700); await page.touchscreen.tap(...tapOf(g)) }
+    const plays = g.plays || g.started; for (let n = 0; g.plays && n < 30 && !(await page.evaluate(plays)); n++) { await page.waitForTimeout(700); await page.touchscreen.tap(...tapOf(g)) }
     await page.waitForTimeout(3000); await page.screenshot({ path: `${out}/${id}-lost-1.png` }); if (plays) say(await page.evaluate(plays), `${id}: is being played when it happens`)
     await (await browser.newBrowserCDPSession()).send('Browser.crashGpuProcess').catch(() => {})
     await page.waitForFunction(() => window.gone.size > 0, null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(2000)
