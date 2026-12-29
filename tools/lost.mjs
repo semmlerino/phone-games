@@ -1,6 +1,7 @@
 // Kills Chrome's graphics process in the middle of every game, as a phone short of memory does, and looks which pictures are gone for good.
 //   bash ../SteelTalon/tools/headless.sh node tools/lost.mjs [game=/path/to/another/build.html ...]
 import http from 'node:http'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { GAMES, screenOf, tapOf } from './games.mjs'
@@ -34,7 +35,15 @@ const lose = async (g) => {
     // lost at the title or while something is told, the pictures of the game itself would not have been tried
     const plays = g.plays || g.started; for (let n = 0; g.plays && n < 30 && !(await page.evaluate(plays)); n++) { await page.waitForTimeout(700); await page.touchscreen.tap(...tapOf(g)) }
     await page.waitForTimeout(3000); await page.screenshot({ path: `${out}/${id}-lost-1.png` }); if (plays) say(await page.evaluate(plays), `${id}: is being played when it happens`)
-    await (await browser.newBrowserCDPSession()).send('Browser.crashGpuProcess').catch(() => {})
+    const gpuSession = await browser.newBrowserCDPSession()
+    // Suppress only the deliberate dump. Chrome's replacement GPU keeps its normal limits.
+    if (process.platform === 'linux' && fs.existsSync('/usr/bin/prlimit')) {
+      const { processInfo } = await gpuSession.send('SystemInfo.getProcessInfo')
+      const gpu = processInfo.filter(p => p.type === 'GPU')
+      if (gpu.length !== 1 || !(gpu[0].id > 0)) throw new Error('Expected one Chrome GPU process')
+      execFileSync('/usr/bin/prlimit', ['--pid', String(gpu[0].id), '--core=0:0'])
+    }
+    await gpuSession.send('Browser.crashGpuProcess').catch(() => {})
     await page.waitForFunction(() => window.gone.size > 0, null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(2000)
     await page.evaluate(() => { window.blank = null }); await page.waitForTimeout(1500); await page.screenshot({ path: `${out}/${id}-lost-2.png` }) // the moment itself does not count, only what stays
     const n = await page.evaluate(() => ({ all: window.pictures.length, gone: window.gone.size, blank: window.blank?.size || 0 }))
